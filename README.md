@@ -6,7 +6,11 @@ Share one mouse and keyboard between two Windows computers. Small, encrypted, no
 
 ## Download
 
-**[Download Deskbridge.exe](https://github.com/m7am4/Deskbridge/raw/main/App/Deskbridge.exe)** (0.6 MB, Windows 11, nothing to install)
+**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.4 MB, Windows 11, nothing to install)
+
+Right-click the ZIP, choose **Extract All**, then open **Deskbridge.exe** in the **App** folder.
+
+[Direct link to Deskbridge.exe](https://github.com/m7am4/Deskbridge/raw/main/App/Deskbridge.exe). Some networks block this one. If it fails, use the ZIP.
 
 The app is not signed, so Windows may show a "protected your PC" box. Press **More info**, then **Run anyway**.
 
