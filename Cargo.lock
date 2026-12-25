@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "deskbridge"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "embed-resource",
  "getrandom 0.4.4",

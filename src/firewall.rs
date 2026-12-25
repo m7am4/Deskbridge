@@ -5,7 +5,7 @@ use windows::Win32::NetworkManagement::WindowsFirewall::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::{BSTR, IUnknown, Interface, Result};
+use windows::core::{BSTR, Interface, Result};
 
 pub const PRIVATE: i32 = 2;
 const NAMES: [&str; 2] = ["Deskbridge (connection)", "Deskbridge (find computers)"];
@@ -85,7 +85,7 @@ fn rules_where(policy: &INetFwPolicy2, wanted: impl Fn(&INetFwRule, &str) -> boo
             if list.Next(&mut item, &mut n).is_err() || n == 0 {
                 break;
             }
-            let Ok(rule) = IUnknown::try_from(&item[0]).and_then(|u| u.cast::<INetFwRule>()) else { continue };
+            let Ok(rule) = IDispatch::try_from(&item[0]).and_then(|u| u.cast::<INetFwRule>()) else { continue };
             let app = rule.ApplicationName().map(|a| String::from_utf16_lossy(&a)).unwrap_or_default();
             if !wanted(&rule, &app) {
                 continue;
@@ -235,6 +235,14 @@ mod tests {
         assert_eq!(made.profiles, PRIVATE);
         assert_eq!(check(&[made.clone()], PRIVATE), Verdict::Allowed);
         assert_eq!(check(&[made], 4), Verdict::NoRule);
+    }
+
+    // Every Windows has many rules. Finding none means that reading is broken, not that there are none.
+    #[test]
+    fn the_real_rules_can_be_read() {
+        let _com = crate::net::Com::start();
+        let all = rules_where(&policy().unwrap(), |_, _| true).unwrap();
+        assert!(all.len() > 20, "found {}", all.len());
     }
 
     #[test]
