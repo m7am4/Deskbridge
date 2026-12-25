@@ -211,10 +211,13 @@ fn silent_wifi_loss_is_noticed_and_repaired_and_names_are_encrypted() {
     wait("connected", 5, || connected(&a) && connected(&b));
     line.frozen.store(true, SeqCst);
     let cut = Instant::now();
-    wait("both notice", 4, || !connected(&a) && !connected(&b));
-    println!("loss noticed after {:?}", cut.elapsed());
-    line.frozen.store(false, SeqCst);
-    wait("repaired", 15, || connected(&a) && connected(&b));
+    // The repair takes milliseconds, so look at the way it goes: B first reached A through the line that is now dead.
+    let old_way = |e: &Engine| matches!(e.snapshot().phase, Phase::Connected { addr, .. } if addr.port() == line.port);
+    wait("a new way, while the old one is still dead", 15, || connected(&a) && connected(&b) && !old_way(&b));
+    println!("repaired after {:?}", cut.elapsed());
+    // Longer than a dead connection can go unnoticed: the new one is really alive.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(connected(&a) && connected(&b));
     let seen = line.seen.lock().unwrap().clone();
     for secret in ["SECRETNAME", c.as_str()] {
         assert!(!seen.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} crossed the network unencrypted");

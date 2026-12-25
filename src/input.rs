@@ -76,6 +76,16 @@ impl Input {
         self.desk.set_side(side);
         (self.desk.hands.changed)();
     }
+    pub fn set_paused(&self, on: bool) {
+        self.desk.set_paused(on);
+    }
+    // The other computer's monitors, for the drawing of the desk. Empty until it has told us.
+    pub fn peer_monitors(&self) -> Vec<Monitor> {
+        self.desk.peer_monitors()
+    }
+    pub fn my_monitors(&self) -> Vec<Monitor> {
+        monitors()
+    }
     pub fn toggle_lock(&self) {
         self.desk.toggle_lock();
     }
@@ -114,7 +124,7 @@ impl Input {
                     QUIT => break,
                     UPDATE => {
                         let view = self.desk.view();
-                        if view.linked {
+                        if view.linked && !view.paused {
                             hooks.on();
                         } else {
                             hooks.off();

@@ -68,6 +68,9 @@ pub enum Msg {
     Exit { turn: u32, along: u16 },
     Layout { rev: u32, side: Side },
     Lock(bool),
+    Paused(bool),
+    // One of these for each monitor, so the other computer can draw this desk.
+    Screen { index: u8, monitor: Monitor },
     Beat,
     BeatBack,
 }
@@ -89,6 +92,11 @@ impl Msg {
             Msg::Lock(on) => (24, vec![on as u8]),
             Msg::Beat => (25, vec![]),
             Msg::BeatBack => (26, vec![]),
+            Msg::Paused(on) => (27, vec![on as u8]),
+            Msg::Screen { index, monitor: m } => {
+                let numbers = [m.left, m.top, m.right, m.bottom, m.dpi as i32];
+                (28, std::iter::once(index).chain(numbers.into_iter().flat_map(i32::to_be_bytes)).collect())
+            }
         };
         [vec![kind], body].concat()
     }
@@ -107,6 +115,13 @@ impl Msg {
             [24, on] => Msg::Lock(on != 0),
             [25] => Msg::Beat,
             [26] => Msg::BeatBack,
+            [27, on] => Msg::Paused(on != 0),
+            [28, index, ref rest @ ..] if rest.len() == 20 => {
+                let n = |i: usize| i32::from_be_bytes(rest[i * 4..i * 4 + 4].try_into().unwrap());
+                let m = Monitor { left: n(0), top: n(1), right: n(2), bottom: n(3), dpi: n(4) as u32 };
+                let sane = [m.left, m.top, m.right, m.bottom].iter().all(|v| v.abs() < 1_000_000) && m.right > m.left && m.bottom > m.top;
+                sane.then_some(Msg::Screen { index, monitor: m })?
+            }
             _ => return None,
         })
     }
@@ -145,6 +160,9 @@ struct State {
     mode: Mode,
     linked: bool,
     locked: bool,
+    paused: bool,
+    their_pause: bool,
+    their_monitors: Vec<Monitor>,
     side: Side,
     rev: u32,
     i_win_ties: bool,
@@ -176,6 +194,8 @@ pub struct View {
     pub linked: bool,
     pub locked: bool,
     pub side: Side,
+    pub paused: bool,
+    pub peer_paused: bool,
 }
 
 struct Outgoing {
@@ -201,6 +221,9 @@ impl<H: Hands> Desk<H> {
                 mode: Mode::Here,
                 linked: false,
                 locked: false,
+                paused: false,
+                their_pause: false,
+                their_monitors: vec![],
                 side,
                 rev,
                 i_win_ties: false,
@@ -234,7 +257,7 @@ impl<H: Hands> Desk<H> {
 
     pub fn view(&self) -> View {
         let s = self.lock();
-        View { mode: s.mode, linked: s.linked, locked: s.locked, side: s.side }
+        View { mode: s.mode, linked: s.linked, locked: s.locked, side: s.side, paused: s.paused, peer_paused: s.their_pause }
     }
 
     // Runs on its own thread, so a slow network never slows the mouse of this computer.
@@ -288,7 +311,23 @@ impl<H: Hands> Desk<H> {
         s.monitors = self.hands.monitors();
         let hello = Msg::Layout { rev: s.rev, side: s.side };
         self.send(&s, hello);
+        s.their_pause = false;
+        s.their_monitors.clear();
+        self.send(&s, Msg::Paused(s.paused));
+        self.tell_screens(&s);
         self.hands.show_mode(s.mode, None);
+    }
+
+    fn tell_screens(&self, s: &State) {
+        if s.linked {
+            for (index, monitor) in s.monitors.iter().take(16).enumerate() {
+                self.send(s, Msg::Screen { index: index as u8, monitor: *monitor });
+            }
+        }
+    }
+
+    pub fn peer_monitors(&self) -> Vec<Monitor> {
+        self.lock().their_monitors.clone()
     }
 
     pub fn unlinked(&self) {
@@ -327,6 +366,7 @@ impl<H: Hands> Desk<H> {
         let mut s = self.lock();
         s.monitors = self.hands.monitors();
         s.pos = nearest(&s.monitors, s.pos);
+        self.tell_screens(&s);
     }
 
     pub fn mouse_jumped(&self, from: (i32, i32), to: (i32, i32)) {
@@ -348,6 +388,15 @@ impl<H: Hands> Desk<H> {
         self.send(&s, msg);
     }
 
+    pub fn set_paused(&self, on: bool) {
+        let mut s = self.lock();
+        self.panic_home(&mut s);
+        forget_keys(&mut s);
+        s.paused = on;
+        self.send(&s, Msg::Paused(on));
+        self.hands.show_mode(s.mode, None);
+    }
+
     pub fn toggle_lock(&self) {
         self.lock_mouse(&mut self.lock());
     }
@@ -364,7 +413,7 @@ impl<H: Hands> Desk<H> {
         match s.mode {
             Mode::Away => self.come_home(s, None, true),
             Mode::Controlled => self.hand_back(s, CENTRE),
-            Mode::Here if s.linked && s.buttons_here.is_empty() => self.go_away(s, CENTRE),
+            Mode::Here if s.linked && !s.paused && !s.their_pause && s.buttons_here.is_empty() => self.go_away(s, CENTRE),
             Mode::Here => {}
         }
     }
@@ -452,7 +501,7 @@ impl<H: Hands> Desk<H> {
         if s.mode == Mode::Controlled {
             s.pos = nearest(&s.monitors, (to.0 as f64, to.1 as f64));
         }
-        if !s.linked || s.locked || !s.buttons_here.is_empty() {
+        if !s.linked || s.locked || s.paused || s.their_pause || !s.buttons_here.is_empty() {
             return false;
         }
         let Some(along) = crossing(&s.monitors, s.side, self.hands.cursor(), to) else { return false };
@@ -572,6 +621,7 @@ impl<H: Hands> Desk<H> {
             return;
         }
         match msg {
+            Msg::Enter { turn, .. } if s.paused => self.send(&s, Msg::Exit { turn, along: CENTRE }),
             Msg::Enter { turn, along, dpi } => {
                 self.come_home(&mut s, None, true);
                 self.let_go(&mut s);
@@ -608,6 +658,19 @@ impl<H: Hands> Desk<H> {
             }
             Msg::Lock(on) => {
                 s.locked = on;
+                self.hands.show_mode(s.mode, None);
+            }
+            Msg::Paused(on) => {
+                s.their_pause = on;
+                self.hands.show_mode(s.mode, None);
+            }
+            Msg::Screen { index, monitor } => {
+                if index == 0 {
+                    s.their_monitors.clear();
+                }
+                if s.their_monitors.len() < 16 {
+                    s.their_monitors.push(monitor);
+                }
                 self.hands.show_mode(s.mode, None);
             }
             Msg::Beat if s.mode == Mode::Controlled => self.send(&s, Msg::BeatBack),

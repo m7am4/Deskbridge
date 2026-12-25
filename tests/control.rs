@@ -243,7 +243,7 @@ fn messages_survive_the_trip_and_junk_is_refused() {
     for m in [
         Msg::Enter { turn: 9, along: 65535, dpi: 144 }, Msg::Move { dx: -5, dy: 32000 }, Msg::Button { which: 4, down: true },
         Msg::Wheel { sideways: true, amount: -120 }, Msg::Key { scan: 0x1C, extended: true, vk: 13, down: false }, Msg::Leave,
-        Msg::Exit { turn: 1, along: 3 }, Msg::Layout { rev: 7, side: Side::Below }, Msg::Lock(true), Msg::Beat, Msg::BeatBack,
+        Msg::Exit { turn: 1, along: 3 }, Msg::Layout { rev: 7, side: Side::Below }, Msg::Lock(true), Msg::Paused(true), Msg::Screen { index: 1, monitor: screen(-1920, 0, 1920, 1080, 144) }, Msg::Beat, Msg::BeatBack,
     ] {
         assert_eq!(Msg::decode(&m.encode()), Some(m));
     }
@@ -315,4 +315,18 @@ fn missed_releases_do_not_fake_or_block_a_hotkey() {
     cross(&p);
     hotkey(&p.a, 0x1B);
     wait("emergency still works", || mode(&p.a) == Mode::Here);
+}
+
+#[test]
+fn pause_gives_control_back_and_stops_switching_on_both() {
+    let p = normal();
+    cross(&p);
+    p.b.set_paused(true);
+    wait("home", || mode(&p.a) == Mode::Here && mode(&p.b) == Mode::Here && p.a.view().peer_paused);
+    p.a.hands.move_to(1919, 540);
+    assert!(!nudge(&p.a, 5, 0));
+    p.b.set_paused(false);
+    wait("resumed", || !p.a.view().peer_paused);
+    cross(&p);
+    assert_eq!(p.b.peer_monitors(), p.a.hands.monitors);
 }

@@ -1,11 +1,14 @@
+pub mod clipboard;
 pub mod control;
 pub mod diagnose;
 pub mod discovery;
 pub mod engine;
+pub mod files;
 pub mod firewall;
 pub mod input;
 pub mod net;
 pub mod secure;
+pub mod share;
 pub mod store;
 pub mod wire;
 

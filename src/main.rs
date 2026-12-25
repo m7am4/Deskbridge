@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod admin;
+mod startup;
 mod ui;
 
 use deskbridge_core::{engine::Options, store};
@@ -17,9 +18,13 @@ fn main() {
         std::process::exit(admin::run(arg(1).unwrap_or("")));
     }
 
+    // "Start with Windows" uses --tray: only the icon, no window.
+    let hidden = args.iter().any(|a| a == "--tray");
+
     // Two copies on one PC, for testing only: Deskbridge.exe --test 1   and   --test 2
     if let (Some("--test"), Some(n)) = (arg(0), arg(1).and_then(|n| n.parse::<u16>().ok())) {
         deskbridge_core::input::TEST_COPY.store(n as u32, std::sync::atomic::Ordering::SeqCst);
+        startup::only_pretend();
         let options = Options {
             name: format!("Test computer {n}"),
             bind: Ipv4Addr::LOCALHOST,
@@ -27,12 +32,15 @@ fn main() {
             discovery: false,
             ..Options::default()
         };
-        return ui::run(&std::env::temp_dir().join(format!("Deskbridge-test-{n}")), options, true);
+        return ui::run(&std::env::temp_dir().join(format!("Deskbridge-test-{n}")), options, true, hidden);
     }
 
     let _one = unsafe { CreateMutexW(None, false, w!("Local\\Deskbridge-running")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return ui::show_running_copy();
+        if !hidden {
+            ui::show_running_copy();
+        }
+        return;
     }
-    ui::run(&store::default_dir(), Options::default(), false);
+    ui::run(&store::default_dir(), Options::default(), false, hidden);
 }

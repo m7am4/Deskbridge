@@ -1,12 +1,12 @@
 # Deskbridge
 
-Share one mouse and keyboard between two Windows computers. Small, encrypted, no accounts and no internet servers.
+Share one mouse, keyboard, clipboard and files between two Windows computers. Small, encrypted, no accounts and no internet servers.
 
-**This is an early test version (stage 2 of 5).** It connects two computers and shares one mouse and keyboard. Use the same version on both.
+**This is a test version.** Use the same version on both computers.
 
 ## Download
 
-**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.4 MB, Windows 11, nothing to install)
+**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.5 MB, Windows 11, nothing to install)
 
 Right-click the ZIP, choose **Extract All**, then open **Deskbridge.exe** in the **App** folder.
 
@@ -25,7 +25,7 @@ Not working? Press **Fix connection** on both computers. It says what is wrong a
 
 ## Use the mouse and keyboard
 
-1. In the window, choose where the other computer stands: Left, Right, Above or Below. The other computer follows by itself.
+1. In the window, drag the other computer's screen to where it stands: left, right, above or below. The other computer follows by itself.
 2. Push the mouse past that edge. The keyboard goes with it.
 
 | Keys (left Alt) | What they do |
@@ -38,22 +38,24 @@ If the connection drops, control comes back by itself and held keys are released
 
 Windows does not let a normal app control administrator windows, the "Do you want to allow this app" question, the lock screen or the sign-in screen. Use that computer's own mouse and keyboard there.
 
+## Copy, paste and send files
+
+- Copy text, a picture or files on one computer and paste on the other. Files are fetched when you paste them in a folder.
+- Or drop files on the Deskbridge window, or press **Send files**. They arrive in the other computer's Downloads folder. Nothing is ever replaced.
+- Text arrives without its formatting.
+- What password managers mark as private is not shared.
+- Pasting copied files works in folders and on the desktop. Some apps, such as chat apps, only accept files that are already on that computer: send them first.
+
+Closing the window keeps Deskbridge running next to the clock. Right-click its icon to pause or quit.
+
 ## Safety
 
 - All traffic is encrypted, and only the paired computer is accepted.
 - A code works once, for 3 minutes, with 5 tries.
 - The app keeps no log and never saves what you type.
 
-## Stages
-
-1. Connection and pairing
-2. Mouse and keyboard (this version)
-3. Clipboard
-4. Design and tray icon
-5. Files
-
 ## Build it yourself
 
-- Test: `cargo test`
+- Test: `cargo test`, and `cargo test --test clipboard -- --ignored` for the real clipboard
 - Build: `cargo build --release`
 - Try two copies on one computer: `Deskbridge.exe --test 1` and `Deskbridge.exe --test 2`

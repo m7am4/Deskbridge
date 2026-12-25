@@ -89,6 +89,11 @@ impl Sender {
         result
     }
 
+    // For file connections: the other side may stop reading for a while (a paused copy, a slow USB stick).
+    pub fn allow_slow_reader(&self) {
+        let _ = self.out.lock().unwrap().0.set_write_timeout(Some(Duration::from_secs(600)));
+    }
+
     pub fn close(&self) {
         let _ = self.closer.shutdown(Shutdown::Both);
     }

@@ -2,13 +2,13 @@
 use crate::discovery::{self, Hello};
 use crate::control::{self, Side};
 use crate::secure::{self, Gate, Link, LinkError, Sender};
-use crate::store::{self, Peer, Store};
+use crate::store::{self, Peer, Settings, Store};
 use crate::{DISCOVERY_PORT, DeviceId, TCP_PORTS, clean_name, net};
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const CODE_LIFETIME: Duration = Duration::from_secs(180);
@@ -21,8 +21,12 @@ const MSG_HELLO: u8 = 1;
 const MSG_PING: u8 = 2;
 const MSG_PONG: u8 = 3;
 const MSG_FORGET: u8 = 4;
-// 1 = connects only, 2 = can also share mouse and keyboard.
-const LEVEL: u8 = 2;
+const MSG_DIAL: u8 = 5;
+const MSG_BULK: u8 = 6;
+// 1 = connects only, 2 = also mouse and keyboard, 3 = also clipboard and files.
+const LEVEL: u8 = 3;
+pub const FIRST_COURIER_TYPE: u8 = 64;
+const MAX_SERVING: usize = 16;
 
 // One of the few places for callers that have not proven who they are.
 struct Slot(Arc<Engine>);
@@ -37,6 +41,14 @@ pub trait Remote: Send + Sync {
     fn linked(&self, i_win_ties: bool);
     fn unlinked(&self);
     fn receive(&self, data: &[u8]);
+}
+
+// The clipboard and files part. Big things travel over their own connection, so the mouse never waits for them.
+pub trait Courier: Send + Sync {
+    fn unlinked(&self);
+    fn receive(&self, data: &[u8]);
+    // Answers what the other computer asks for on this connection, until it hangs up.
+    fn serve(&self, link: Link);
 }
 
 pub struct Options {
@@ -108,6 +120,7 @@ pub struct Snapshot {
     pub port: Option<u16>,
     pub listening: bool,
     pub peer_can_control: bool,
+    pub peer_can_share: bool,
 }
 
 struct State {
@@ -136,6 +149,9 @@ pub struct Engine {
     remote: OnceLock<Arc<dyn Remote>>,
     remote_serial: Mutex<u64>,
     heard: Mutex<Instant>,
+    courier: OnceLock<Arc<dyn Courier>>,
+    awaited: Mutex<HashMap<[u8; 8], mpsc::Sender<Link>>>,
+    serving: AtomicUsize,
 }
 
 impl Engine {
@@ -165,6 +181,9 @@ impl Engine {
             remote: OnceLock::new(),
             remote_serial: Mutex::new(0),
             heard: Mutex::new(Instant::now()),
+            courier: OnceLock::new(),
+            awaited: Mutex::new(HashMap::new()),
+            serving: AtomicUsize::new(0),
         });
         if listen {
             engine.listen();
@@ -217,6 +236,74 @@ impl Engine {
         let _ = s.store.save();
     }
 
+    pub fn settings(&self) -> Settings {
+        self.lock().store.settings
+    }
+
+    pub fn save_settings(&self, settings: Settings) {
+        let mut s = self.lock();
+        s.store.settings = settings;
+        let _ = s.store.save();
+    }
+
+    // ---- Extra connections for big things ----
+
+    pub fn set_courier(&self, courier: Arc<dyn Courier>) {
+        let _ = self.courier.set(courier);
+    }
+
+    // Opens a connection on which the other computer answers our requests.
+    pub fn open_bulk(self: &Arc<Self>) -> io::Result<Link> {
+        let (i_called, sender) = {
+            let s = self.lock();
+            let x = s.session.as_ref().filter(|x| x.level >= 3).ok_or(io::ErrorKind::NotConnected)?;
+            (x.i_called, x.sender.clone())
+        };
+        if i_called {
+            return self.dial_bulk(0, [0; 8]);
+        }
+        // Only the other computer is known to get through (a firewall may block our calls), so ask it to call.
+        let mut ticket = [0u8; 8];
+        getrandom::fill(&mut ticket).map_err(|_| io::ErrorKind::Other)?;
+        let (give, take) = mpsc::channel();
+        self.awaited.lock().unwrap().insert(ticket, give);
+        let sent = sender.send(&[&[MSG_DIAL], ticket.as_slice()].concat());
+        let link = sent.and_then(|_| take.recv_timeout(Duration::from_secs(8)).map_err(|_| io::ErrorKind::TimedOut.into()));
+        self.awaited.lock().unwrap().remove(&ticket);
+        link
+    }
+
+    fn dial_bulk(&self, mode: u8, ticket: [u8; 8]) -> io::Result<Link> {
+        let (addr, key) = {
+            let s = self.lock();
+            let addr = s.session.as_ref().ok_or(io::ErrorKind::NotConnected)?.addr;
+            (addr, s.store.peer.as_ref().ok_or(io::ErrorKind::NotConnected)?.key)
+        };
+        let (stream, _) = self.call(*addr.ip(), Some(addr.port()))?;
+        let mut link = secure::connect_to_peer(stream, &self.keys, &key, &self.options.name)
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        link.sender.send(&[&[MSG_BULK, mode], ticket.as_slice()].concat())?;
+        match link.receiver.read_before(Instant::now() + Duration::from_secs(5))?.first() {
+            Some(&MSG_HELLO) => Ok(link),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    // Runs only while there is room, so the other computer cannot start endless work here.
+    fn with_room(&self, work: impl FnOnce()) {
+        if self.serving.fetch_add(1, SeqCst) < MAX_SERVING {
+            work();
+        }
+        self.serving.fetch_sub(1, SeqCst);
+    }
+
+    fn serve_bulk(&self, link: Link) {
+        link.sender.allow_slow_reader();
+        if let Some(courier) = self.courier.get() {
+            courier.serve(link);
+        }
+    }
+
     // An old connection that ends late must not switch off the new one.
     fn link_up(&self, serial: u64, i_win_ties: bool) {
         let mut current = self.remote_serial.lock().unwrap();
@@ -259,6 +346,7 @@ impl Engine {
             port: s.port,
             listening: s.port.is_some(),
             peer_can_control: s.session.as_ref().is_some_and(|x| x.level >= 2),
+            peer_can_share: s.session.as_ref().is_some_and(|x| x.level >= 3),
         }
     }
 
@@ -599,12 +687,23 @@ impl Engine {
 
     // ---- A live connection ----
 
-    fn run_session(&self, mut link: Link, addr: SocketAddrV4, i_called: bool, new_pair: bool, slot: Option<Slot>) {
+    fn run_session(self: &Arc<Self>, mut link: Link, addr: SocketAddrV4, i_called: bool, new_pair: bool, slot: Option<Slot>) {
         let port = self.lock().port.unwrap_or(0);
         let sender = link.sender.clone();
         let first = [&[MSG_HELLO], port.to_be_bytes().as_slice(), &[LEVEL]].concat();
         // Their first message proves the other side is live and not a recording of an old call.
         let greeting = sender.send(&first).and_then(|_| link.receiver.read_before(Instant::now() + Duration::from_secs(5))).ok();
+        if let Some([MSG_BULK, mode, ticket @ ..]) = greeting.as_deref() {
+            drop(slot);
+            if *mode == 0 {
+                self.with_room(|| self.serve_bulk(link));
+            } else if let Ok(ticket) = <[u8; 8]>::try_from(ticket) {
+                if let Some(give) = self.awaited.lock().unwrap().remove(&ticket) {
+                    let _ = give.send(link);
+                }
+            }
+            return;
+        }
         let level = greeting.as_ref().and_then(|g| g.get(3).copied()).unwrap_or(1);
         let serial = match greeting.as_deref() {
             Some([MSG_HELLO, hi, lo, ..]) => {
@@ -648,6 +747,21 @@ impl Engine {
                     heard = Instant::now();
                     *self.heard.lock().unwrap() = heard;
                     match m.split_first() {
+                        Some((&kind, _)) if kind >= FIRST_COURIER_TYPE => {
+                            if let Some(courier) = self.courier.get() {
+                                courier.receive(&m);
+                            }
+                        }
+                        Some((&MSG_DIAL, ticket)) if ticket.len() == 8 => {
+                            let ticket: [u8; 8] = ticket.try_into().unwrap();
+                            self.thread("bulk", move |e| {
+                                e.with_room(|| {
+                                    if let Ok(link) = e.dial_bulk(1, ticket) {
+                                        e.serve_bulk(link);
+                                    }
+                                });
+                            });
+                        }
                         Some((&kind, _)) if kind >= control::FIRST_TYPE => {
                             if let Some(remote) = self.remote.get() {
                                 remote.receive(&m);
@@ -686,6 +800,9 @@ impl Engine {
                 forgotten = false;
             }
             self.bell.notify_all();
+        }
+        if let Some(courier) = self.courier.get() {
+            courier.unlinked();
         }
         if forgotten {
             self.drop_peer("The other computer pressed Forget, so the pairing ended.");
