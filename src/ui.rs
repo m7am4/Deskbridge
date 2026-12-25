@@ -3,7 +3,9 @@
 use deskbridge_core::clipboard::Clipboard;
 use deskbridge_core::engine::{Engine, Options};
 use deskbridge_core::input::Input;
+use deskbridge_core::audio::Windows;
 use deskbridge_core::share::Share;
+use deskbridge_core::sound::Sound;
 use deskbridge_core::store::Store;
 use deskbridge_core::{APP_NAME, net};
 use std::path::{Path, PathBuf};
@@ -42,6 +44,7 @@ struct Ui {
     engine: Arc<Engine>,
     input: Arc<Input>,
     share: Arc<Share>,
+    sound: Arc<Sound>,
     title: String,
     test: bool,
     ready: bool,
@@ -167,7 +170,8 @@ pub fn run(dir: &Path, options: Options, test: bool, hidden: bool, installed: bo
     } else {
         Share::start(&engine, folder, changed)
     };
-    let _ = UI.set(Ui { engine, input, share, title: title.clone(), test, ready, installed });
+    let sound = Sound::start(&engine, Box::new(Windows { mute_speakers: test }), changed);
+    let _ = UI.set(Ui { engine, input, share, sound, title: title.clone(), test, ready, installed });
 
     unsafe {
         let classes: [(PCWSTR, WndProc); 4] = [
@@ -213,6 +217,7 @@ fn end() {
     if let Some(ui) = ui() {
         if !DONE.swap(true, SeqCst) {
             ui.input.stop();
+            ui.sound.stop();
             ui.share.stop();
             ui.engine.stop();
         }
@@ -231,6 +236,7 @@ fn set_paused(on: bool) {
     if let Some(ui) = ui() {
         ui.input.set_paused(on);
         ui.share.set_paused(on);
+        ui.sound.set_paused(on);
         refresh_all();
     }
 }

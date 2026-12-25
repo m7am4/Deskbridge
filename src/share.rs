@@ -438,8 +438,8 @@ impl Courier for Share {
         }
     }
 
-    fn serve(&self, link: Link) {
-        files::answer(link, self);
+    fn serve(&self, link: Link, first: Vec<u8>) {
+        files::answer(link, first, self);
     }
 }
 

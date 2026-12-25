@@ -54,13 +54,16 @@ const SEND: usize = 130;
 const OPEN_FOLDER: usize = 131;
 const SHORTCUTS: usize = 132;
 const TRANSFER: usize = 133;
+const HEAR: usize = 134;
+const MIC: usize = 135;
 
 const PAIRING: [usize; 11] = [HEAD_1, SHOW_CODE, CODE_HINT, HEAD_2, LIST, IP_HINT, IP, CODE_IN_HINT, CODE_IN, CONNECT, MESSAGE];
 const PAIRED: [usize; 4] = [MAP, TRANSFER, SHORTCUTS, FORGET];
-const SWITCHES: [usize; 5] = [CLIPBOARD, LOCK, STARTUP, PAUSE, SEND];
+const SWITCHES: [usize; 7] = [CLIPBOARD, HEAR, MIC, LOCK, STARTUP, PAUSE, SEND];
 
 const WIDTH: f32 = 460.0;
-const HEIGHT: f32 = 556.0;
+const PAIRING_HEIGHT: f32 = 556.0;
+const HEIGHT: f32 = 628.0; // With all the switches.
 const LIST_BOX: Rect = Rect { x: 28.0, y: 266.0, w: 404.0, h: 66.0 };
 const IP_BOX: Rect = Rect { x: 232.0, y: 342.0, w: 200.0, h: 36.0 };
 const CODE_BOX: Rect = Rect { x: 170.0, y: 388.0, w: 126.0, h: 36.0 };
@@ -95,6 +98,10 @@ pub fn outer(w: f32, h: f32, style: WINDOW_STYLE) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
+fn height(paired: bool) -> f32 {
+    if paired { HEIGHT } else { PAIRING_HEIGHT }
+}
+
 // Follows the text size of that screen, but never makes the window taller than the screen.
 fn scale_for(monitor: HMONITOR) -> (f32, RECT) {
     unsafe {
@@ -125,7 +132,7 @@ pub fn open() {
         let _ = GetCursorPos(&mut at);
         let (scale, work) = scale_for(MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY));
         paint::make_fonts(scale);
-        let (width, height) = outer(WIDTH, HEIGHT, STYLE);
+        let (width, height) = outer(WIDTH, height(ui.engine.peer().is_some()), STYLE);
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.top + (work.bottom - work.top - height).max(0) / 2;
         let Ok(h) = CreateWindowExW(WS_EX_CONTROLPARENT, MAIN_CLASS, &HSTRING::from(ui.title.as_str()), STYLE,
@@ -177,6 +184,8 @@ fn build(h: HWND) {
     map::add(h, MAP);
     controls::label(h, TRANSFER, Kind::Quiet, "");
     controls::button(h, CLIPBOARD, Kind::Switch, "Shared clipboard");
+    controls::button(h, HEAR, Kind::Switch, "Hear the other computer here");
+    controls::button(h, MIC, Kind::Switch, "Use this microphone there");
     controls::button(h, LOCK, Kind::Switch, "Keep mouse on one screen");
     controls::button(h, STARTUP, Kind::Switch, "Start with Windows");
     controls::label(h, KEYS, Kind::Keys,
@@ -218,13 +227,13 @@ fn arrange(h: HWND, s: Screen) {
         put(STATUS, Font::Title, 28.0, 232.0, 404.0, 36.0);
         put(DETAIL, Font::Small, 28.0, 270.0, 404.0, 20.0);
         put(TRANSFER, Font::Small, 28.0, 290.0, 404.0, 20.0);
-        for (i, id) in [CLIPBOARD, LOCK, STARTUP].into_iter().enumerate() {
+        for (i, id) in [CLIPBOARD, HEAR, MIC, LOCK, STARTUP].into_iter().enumerate() {
             put(id, Font::Body, 20.0, 322.0 + 36.0 * i as f32, 420.0, 36.0);
         }
         put(KEYS, Font::Small, 28.0, 330.0, 404.0, 102.0);
-        put(PAUSE, Font::Button, 24.0, 444.0, 116.0, 50.0);
-        put(SEND, Font::Button, 142.0, 444.0, 132.0, 50.0);
-        put(OPEN_FOLDER, Font::Button, 276.0, 444.0, 128.0, 50.0);
+        put(PAUSE, Font::Button, 24.0, 516.0, 116.0, 50.0);
+        put(SEND, Font::Button, 142.0, 516.0, 132.0, 50.0);
+        put(OPEN_FOLDER, Font::Button, 276.0, 516.0, 128.0, 50.0);
     } else {
         put(STATUS, Font::Title, 28.0, 18.0, 404.0, 36.0);
         put(DETAIL, Font::Small, 28.0, 56.0, 404.0, 40.0);
@@ -248,14 +257,14 @@ fn arrange(h: HWND, s: Screen) {
         put(CONNECT, Font::Button, 308.0, 381.0, 128.0, 50.0);
         put(MESSAGE, Font::Small, 28.0, 440.0, 404.0, 56.0);
     }
-    let mut x = 22.0;
+    let (mut x, y) = (22.0, height(s.paired) - 49.0);
     let links: &[usize] = if s.paired { &[FIX, SHORTCUTS, FORGET] } else { &[FIX] };
     for &id in links {
         let w = text_width(Font::Link, &text_of(item(h, id))) + 12.0;
-        put(id, Font::Link, x, 507.0, w, 28.0);
+        put(id, Font::Link, x, y, w, 28.0);
         x += w + 8.0;
     }
-    put(ABOUT_ME, Font::Small, x + 4.0, 507.0, 432.0 - x - 4.0, 28.0);
+    put(ABOUT_ME, Font::Small, x + 4.0, y, 432.0 - x - 4.0, 28.0);
 }
 
 fn show(h: HWND, id: usize, on: bool) {
@@ -328,11 +337,26 @@ pub fn refresh(h: HWND) {
             show(h, id, paired && !now.keys);
         }
         show(h, KEYS, now.keys);
+        fit(h, paired);
         arrange(h, now);
         unsafe { let _ = InvalidateRect(Some(h), None, true); }
     }
     show(h, OPEN_FOLDER, paired && !now.keys && ui.share.arrived().is_some());
     keep_focus(h);
+}
+
+// The switches need more room than pairing does. The window grows in place, but stays on the screen.
+fn fit(h: HWND, paired: bool) {
+    unsafe {
+        let (width, height) = outer(WIDTH, height(paired), STYLE);
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        if r.bottom - r.top != height {
+            let (_, work) = scale_for(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+            let y = r.top.min(work.bottom - height).max(work.top);
+            let _ = SetWindowPos(h, None, r.left, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 }
 
 // If the focused control was just hidden or switched off, move on to the next one.
@@ -401,8 +425,10 @@ fn show_paired(h: HWND, ui: &Ui, snap: &Snapshot, view: View) {
         Mode::Here if view.locked => "The mouse stays on this PC. Ctrl + left Alt + S still switches.".into(),
         Mode::Here => format!("Push the mouse past the {edge} edge to use {name}."),
     };
-    // A file transfer comes first, then a message, then a small hint.
-    let second = ui.share.status().or((!snap.message.is_empty()).then(|| snap.message.clone())).unwrap_or_else(|| {
+    // An open microphone is always shown. Then a file transfer, a message, other sound, and a small hint.
+    let sound = ui.sound.status();
+    let live = sound.clone().filter(|_| ui.sound.flowing()[1]);
+    let second = live.or_else(|| ui.share.status()).or((!snap.message.is_empty()).then(|| snap.message.clone())).or(sound).unwrap_or_else(|| {
         if connected { "Drag the screens to match your desk." } else { "Taking long? Press Fix connection." }.into()
     });
     set_text(item(h, STATUS), &status);
@@ -410,10 +436,13 @@ fn show_paired(h: HWND, ui: &Ui, snap: &Snapshot, view: View) {
     set_text(item(h, TRANSFER), &second);
     set_text(item(h, MESSAGE), &snap.message);
     controls::set_switch(item(h, CLIPBOARD), "Shared clipboard", ui.share.enabled());
+    controls::set_switch(item(h, HEAR), &format!("Hear {name} on this computer"), ui.sound.hearing());
+    controls::set_switch(item(h, MIC), &format!("Use this microphone on {name}"), ui.sound.lending());
     controls::set_switch(item(h, LOCK), "Keep mouse on one screen", view.locked);
     controls::set_switch(item(h, STARTUP), "Start with Windows", startup::enabled());
     set_text(item(h, PAUSE), if view.paused { "Resume" } else { "Pause" });
     enable(h, LOCK, connected && snap.peer_can_control);
+    enable(h, MIC, ui.sound.lending() || connected && snap.peer_can_sound && !view.paused);
     enable(h, SEND, can_send(snap, view));
 
     let mut mine = ui.input.my_monitors();
@@ -559,6 +588,8 @@ fn pressed(h: HWND, ui: &Ui, id: usize) {
         CONNECT => connect(h, ui),
         FIX => report::open(),
         CLIPBOARD => ui.share.set_enabled(!ui.share.enabled()),
+        HEAR => ui.sound.set_hearing(!ui.sound.hearing()),
+        MIC => ui.sound.set_lending(!ui.sound.lending()),
         LOCK => ui.input.toggle_lock(),
         STARTUP => {
             if let Err(why) = startup::set(!startup::enabled()) {
@@ -676,7 +707,7 @@ pub unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let r = &*(lp.0 as *const RECT);
                 let (scale, _) = scale_for(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST));
                 paint::make_fonts(scale);
-                let (width, height) = outer(WIDTH, HEIGHT, STYLE);
+                let (width, height) = outer(WIDTH, height(SHOWN.get().is_some_and(|s| s.paired)), STYLE);
                 let _ = SetWindowPos(h, None, r.left, r.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
                 if let Some(s) = SHOWN.get() {
                     arrange(h, s);

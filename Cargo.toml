@@ -1,6 +1,6 @@
 [package]
 name = "deskbridge"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 build = "build.rs"
 
@@ -26,6 +26,7 @@ version = "0.101.0"
 version = "0.101.0"
 features = [
   "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm", "Win32_Graphics_Imaging", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices",
+  "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFirewall",
   "Win32_Networking_NetworkListManager", "Win32_Networking_WinSock",

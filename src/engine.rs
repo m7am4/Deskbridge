@@ -1,6 +1,7 @@
 // Keeps the connection alive. Both computers listen AND call, so one open direction is enough.
 use crate::discovery::{self, Hello};
 use crate::control::{self, Side};
+use crate::sound;
 use crate::secure::{self, Gate, Link, LinkError, Sender};
 use crate::store::{self, Peer, Settings, Store};
 use crate::{DISCOVERY_PORT, DeviceId, TCP_PORTS, clean_name, net};
@@ -23,8 +24,8 @@ const MSG_PONG: u8 = 3;
 const MSG_FORGET: u8 = 4;
 const MSG_DIAL: u8 = 5;
 const MSG_BULK: u8 = 6;
-// 1 = connects only, 2 = also mouse and keyboard, 3 = also clipboard and files.
-const LEVEL: u8 = 3;
+// 1 = connects only, 2 = also mouse and keyboard, 3 = also clipboard and files, 4 = also sound.
+const LEVEL: u8 = 4;
 pub const FIRST_COURIER_TYPE: u8 = 64;
 const MAX_SERVING: usize = 16;
 
@@ -47,8 +48,8 @@ pub trait Remote: Send + Sync {
 pub trait Courier: Send + Sync {
     fn unlinked(&self);
     fn receive(&self, data: &[u8]);
-    // Answers what the other computer asks for on this connection, until it hangs up.
-    fn serve(&self, link: Link);
+    // Answers what the other computer asks for on this connection, until it hangs up. The first question was read already.
+    fn serve(&self, link: Link, first: Vec<u8>);
 }
 
 pub struct Options {
@@ -121,6 +122,7 @@ pub struct Snapshot {
     pub listening: bool,
     pub peer_can_control: bool,
     pub peer_can_share: bool,
+    pub peer_can_sound: bool,
 }
 
 struct State {
@@ -150,6 +152,7 @@ pub struct Engine {
     remote_serial: Mutex<u64>,
     heard: Mutex<Instant>,
     courier: OnceLock<Arc<dyn Courier>>,
+    sound: OnceLock<Arc<dyn Courier>>,
     awaited: Mutex<HashMap<[u8; 8], mpsc::Sender<Link>>>,
     serving: AtomicUsize,
 }
@@ -182,6 +185,7 @@ impl Engine {
             remote_serial: Mutex::new(0),
             heard: Mutex::new(Instant::now()),
             courier: OnceLock::new(),
+            sound: OnceLock::new(),
             awaited: Mutex::new(HashMap::new()),
             serving: AtomicUsize::new(0),
         });
@@ -252,6 +256,10 @@ impl Engine {
         let _ = self.courier.set(courier);
     }
 
+    pub fn set_sound(&self, sound: Arc<dyn Courier>) {
+        let _ = self.sound.set(sound);
+    }
+
     // Opens a connection on which the other computer answers our requests.
     pub fn open_bulk(self: &Arc<Self>) -> io::Result<Link> {
         let (i_called, sender) = {
@@ -297,10 +305,12 @@ impl Engine {
         self.serving.fetch_sub(1, SeqCst);
     }
 
-    fn serve_bulk(&self, link: Link) {
-        link.sender.allow_slow_reader();
-        if let Some(courier) = self.courier.get() {
-            courier.serve(link);
+    fn serve_bulk(&self, mut link: Link) {
+        let Ok(first) = link.receiver.read_before(Instant::now() + Duration::from_secs(30)) else { return link.sender.close() };
+        let is_sound = first.first().is_some_and(|k| *k >= sound::FIRST_SOUND_TYPE);
+        match if is_sound { self.sound.get() } else { self.courier.get() } {
+            Some(courier) => courier.serve(link, first),
+            None => link.sender.close(),
         }
     }
 
@@ -347,6 +357,7 @@ impl Engine {
             listening: s.port.is_some(),
             peer_can_control: s.session.as_ref().is_some_and(|x| x.level >= 2),
             peer_can_share: s.session.as_ref().is_some_and(|x| x.level >= 3),
+            peer_can_sound: s.session.as_ref().is_some_and(|x| x.level >= 4),
         }
     }
 
@@ -801,7 +812,7 @@ impl Engine {
             }
             self.bell.notify_all();
         }
-        if let Some(courier) = self.courier.get() {
+        for courier in [&self.courier, &self.sound].into_iter().filter_map(OnceLock::get) {
             courier.unlinked();
         }
         if forgotten {

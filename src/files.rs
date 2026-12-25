@@ -181,8 +181,10 @@ pub trait Shelf {
     fn files(&self, id: OfferId, look_again: bool) -> io::Result<std::sync::Arc<Vec<(Entry, PathBuf)>>>;
 }
 
-pub fn answer(mut link: Link, shelf: &dyn Shelf) {
-    while let Ok(ask) = link.receiver.read_before(Instant::now() + Duration::from_secs(30)) {
+pub fn answer(mut link: Link, first: Vec<u8>, shelf: &dyn Shelf) {
+    link.sender.allow_slow_reader();
+    let mut next = Some(first);
+    while let Some(ask) = next.take().or_else(|| link.receiver.read_before(Instant::now() + Duration::from_secs(30)).ok()) {
         let (Some(&kind), Some(id)) = (ask.first(), ask.get(1..9)) else { break };
         let id: OfferId = id.try_into().unwrap();
         let send = |data: &[u8]| -> io::Result<()> {

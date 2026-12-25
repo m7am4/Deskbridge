@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod clipboard;
 pub mod control;
 pub mod diagnose;
@@ -9,6 +10,7 @@ pub mod input;
 pub mod net;
 pub mod secure;
 pub mod share;
+pub mod sound;
 pub mod store;
 pub mod wire;
 

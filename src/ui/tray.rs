@@ -38,6 +38,7 @@ fn look() -> (usize, String) {
         Phase::NotPaired => (3, "not paired yet".to_string()),
         _ if is_paused() => (4, "paused".to_string()),
         Phase::Searching { name } => (3, format!("looking for {name}")),
+        Phase::Connected { name, .. } if ui.sound.flowing()[1] => (2, format!("microphone is live on {name}")),
         Phase::Connected { name, .. } => (2, format!("connected to {name}")),
     };
     (picture, format!("{}: {state}", ui.title))
