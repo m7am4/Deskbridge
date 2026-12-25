@@ -19,6 +19,7 @@ fn main() {
 
     // Two copies on one PC, for testing only: Deskbridge.exe --test 1   and   --test 2
     if let (Some("--test"), Some(n)) = (arg(0), arg(1).and_then(|n| n.parse::<u16>().ok())) {
+        deskbridge_core::input::TEST_COPY.store(n as u32, std::sync::atomic::Ordering::SeqCst);
         let options = Options {
             name: format!("Test computer {n}"),
             bind: Ipv4Addr::LOCALHOST,

@@ -1,5 +1,6 @@
 // Keeps the connection alive. Both computers listen AND call, so one open direction is enough.
 use crate::discovery::{self, Hello};
+use crate::control::{self, Side};
 use crate::secure::{self, Gate, Link, LinkError, Sender};
 use crate::store::{self, Peer, Store};
 use crate::{DISCOVERY_PORT, DeviceId, TCP_PORTS, clean_name, net};
@@ -7,7 +8,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const CODE_LIFETIME: Duration = Duration::from_secs(180);
@@ -20,6 +21,23 @@ const MSG_HELLO: u8 = 1;
 const MSG_PING: u8 = 2;
 const MSG_PONG: u8 = 3;
 const MSG_FORGET: u8 = 4;
+// 1 = connects only, 2 = can also share mouse and keyboard.
+const LEVEL: u8 = 2;
+
+// One of the few places for callers that have not proven who they are.
+struct Slot(Arc<Engine>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.strangers.fetch_sub(1, SeqCst);
+    }
+}
+
+// The mouse and keyboard part, told about every connection.
+pub trait Remote: Send + Sync {
+    fn linked(&self, i_win_ties: bool);
+    fn unlinked(&self);
+    fn receive(&self, data: &[u8]);
+}
 
 pub struct Options {
     pub name: String,
@@ -69,6 +87,7 @@ struct Session {
     i_called: bool,
     since: Instant,
     delay_ms: Option<u32>,
+    level: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +107,7 @@ pub struct Snapshot {
     pub busy: bool,
     pub port: Option<u16>,
     pub listening: bool,
+    pub peer_can_control: bool,
 }
 
 struct State {
@@ -113,6 +133,9 @@ pub struct Engine {
     stopping: AtomicBool,
     strangers: AtomicUsize,
     changed: Box<dyn Fn() + Send + Sync>,
+    remote: OnceLock<Arc<dyn Remote>>,
+    remote_serial: Mutex<u64>,
+    heard: Mutex<Instant>,
 }
 
 impl Engine {
@@ -139,6 +162,9 @@ impl Engine {
             stopping: AtomicBool::new(false),
             strangers: AtomicUsize::new(0),
             changed: Box::new(changed),
+            remote: OnceLock::new(),
+            remote_serial: Mutex::new(0),
+            heard: Mutex::new(Instant::now()),
         });
         if listen {
             engine.listen();
@@ -161,6 +187,50 @@ impl Engine {
     fn say(&self, text: impl Into<String>) {
         self.lock().message = text.into();
         (self.changed)();
+    }
+
+    // ---- For the mouse and keyboard part ----
+
+    pub fn set_remote(&self, remote: Arc<dyn Remote>) {
+        let _ = self.remote.set(remote);
+    }
+
+    pub fn send(&self, data: &[u8]) {
+        let sender = self.lock().session.as_ref().map(|x| x.sender.clone());
+        if let Some(sender) = sender {
+            let _ = sender.send(data);
+        }
+    }
+
+    pub fn last_heard(&self) -> Instant {
+        *self.heard.lock().unwrap()
+    }
+
+    pub fn layout(&self) -> (u32, Side) {
+        let s = self.lock();
+        (s.store.layout_rev, s.store.side)
+    }
+
+    pub fn save_layout(&self, rev: u32, side: Side) {
+        let mut s = self.lock();
+        (s.store.layout_rev, s.store.side) = (rev, side);
+        let _ = s.store.save();
+    }
+
+    // An old connection that ends late must not switch off the new one.
+    fn link_up(&self, serial: u64, i_win_ties: bool) {
+        let mut current = self.remote_serial.lock().unwrap();
+        if let Some(remote) = self.remote.get().filter(|_| serial > *current) {
+            *current = serial;
+            remote.linked(i_win_ties);
+        }
+    }
+
+    fn link_down(&self, serial: u64) {
+        let current = self.remote_serial.lock().unwrap();
+        if let Some(remote) = self.remote.get().filter(|_| serial == *current) {
+            remote.unlinked();
+        }
     }
 
     // ---- What the window calls ----
@@ -188,6 +258,7 @@ impl Engine {
             busy: s.busy,
             port: s.port,
             listening: s.port.is_some(),
+            peer_can_control: s.session.as_ref().is_some_and(|x| x.level >= 2),
         }
     }
 
@@ -233,7 +304,7 @@ impl Engine {
             });
             e.lock().busy = false;
             match result {
-                Ok((link, addr)) => e.run_session(link, addr, true, true),
+                Ok((link, addr)) => e.run_session(link, addr, true, true, None),
                 Err(err) => e.say(explain(&err, ip)),
             }
         });
@@ -335,11 +406,11 @@ impl Engine {
                 self.strangers.fetch_sub(1, SeqCst);
                 continue;
             }
+            let slot = Slot(self.clone());
             self.thread("answered", move |e| {
                 let result = secure::answer(stream, &e.keys, &e.options.name, &*e);
-                e.strangers.fetch_sub(1, SeqCst);
                 match result {
-                    Ok(done) => e.run_session(done.link, addr, false, done.newly_paired),
+                    Ok(done) => e.run_session(done.link, addr, false, done.newly_paired, Some(slot)),
                     Err(LinkError::WrongCode { left }) if left > 0 => {
                         e.say(format!("Someone typed a wrong code. {left} tries left."));
                     }
@@ -410,7 +481,7 @@ impl Engine {
                 let Ok((stream, addr)) = self.call(*addr.ip(), Some(addr.port())) else { continue };
                 match secure::connect_to_peer(stream, &self.keys, &peer.key, &self.options.name) {
                     Ok(link) => {
-                        self.thread("session", move |e| e.run_session(link, addr, true, false));
+                        self.thread("session", move |e| e.run_session(link, addr, true, false, None));
                         self.pause(Duration::from_secs(1));
                         break;
                     }
@@ -528,24 +599,24 @@ impl Engine {
 
     // ---- A live connection ----
 
-    fn run_session(&self, mut link: Link, addr: SocketAddrV4, i_called: bool, new_pair: bool) {
+    fn run_session(&self, mut link: Link, addr: SocketAddrV4, i_called: bool, new_pair: bool, slot: Option<Slot>) {
         let port = self.lock().port.unwrap_or(0);
         let sender = link.sender.clone();
-        let first = [&[MSG_HELLO], port.to_be_bytes().as_slice()].concat();
+        let first = [&[MSG_HELLO], port.to_be_bytes().as_slice(), &[LEVEL]].concat();
         // Their first message proves the other side is live and not a recording of an old call.
-        let greeting = match sender.send(&first).and_then(|_| link.receiver.set_timeout(Duration::from_secs(5))) {
-            Ok(()) => link.receiver.poll().ok().flatten(),
-            Err(_) => None,
-        };
+        let greeting = sender.send(&first).and_then(|_| link.receiver.read_before(Instant::now() + Duration::from_secs(5))).ok();
+        let level = greeting.as_ref().and_then(|g| g.get(3).copied()).unwrap_or(1);
         let serial = match greeting.as_deref() {
             Some([MSG_HELLO, hi, lo, ..]) => {
                 // An incoming call comes from a random port, so remember the one that can be called back.
                 let theirs = u16::from_be_bytes([*hi, *lo]);
                 let port = if i_called { addr.port() } else if theirs != 0 { theirs } else { TCP_PORTS[0] };
-                self.register(&link, SocketAddrV4::new(*addr.ip(), port), i_called, new_pair)
+                self.register(&link, SocketAddrV4::new(*addr.ip(), port), i_called, new_pair, level)
             }
             _ => None,
         };
+        // Only now is the caller proven real, so only now does it stop counting as a stranger.
+        drop(slot);
         let Some(serial) = serial else {
             sender.close();
             if new_pair {
@@ -553,6 +624,10 @@ impl Engine {
             }
             return;
         };
+        *self.heard.lock().unwrap() = Instant::now();
+        if level >= 2 {
+            self.link_up(serial, self.my_id < store::device_id(&link.peer_key));
+        }
         (self.changed)();
 
         let ping_every = self.options.ping_every;
@@ -571,7 +646,13 @@ impl Engine {
             match link.receiver.poll() {
                 Ok(Some(m)) => {
                     heard = Instant::now();
+                    *self.heard.lock().unwrap() = heard;
                     match m.split_first() {
+                        Some((&kind, _)) if kind >= control::FIRST_TYPE => {
+                            if let Some(remote) = self.remote.get() {
+                                remote.receive(&m);
+                            }
+                        }
                         Some((&MSG_PING, stamp)) if stamp.len() == 8 => {
                             if sender.send(&[&[MSG_PONG], stamp].concat()).is_err() {
                                 break;
@@ -594,6 +675,7 @@ impl Engine {
                 _ => break,
             }
         }
+        self.link_down(serial);
         sender.close();
         {
             let mut s = self.lock();
@@ -623,7 +705,7 @@ impl Engine {
     }
 
     // Makes this link the one in use. Returns None if another link should be kept instead.
-    fn register(&self, link: &Link, addr: SocketAddrV4, i_called: bool, new_pair: bool) -> Option<u64> {
+    fn register(&self, link: &Link, addr: SocketAddrV4, i_called: bool, new_pair: bool, level: u8) -> Option<u64> {
         let mut s = self.lock();
         let peer_id = store::device_id(&link.peer_key);
         if self.stopping.load(SeqCst) {
@@ -653,7 +735,7 @@ impl Engine {
         s.code = None;
         s.serial += 1;
         let serial = s.serial;
-        s.session = Some(Session { serial, sender: link.sender.clone(), addr, i_called, since: Instant::now(), delay_ms: None });
+        s.session = Some(Session { serial, sender: link.sender.clone(), addr, i_called, since: Instant::now(), delay_ms: None, level });
         self.bell.notify_all();
         Some(serial)
     }

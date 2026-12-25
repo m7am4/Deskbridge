@@ -109,11 +109,21 @@ impl Receiver {
     // None means nothing arrived within the timeout.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
         let Some(sealed) = self.frames.poll(&mut self.stream)? else { return Ok(None) };
+        self.open(sealed).map(Some)
+    }
+
+    // Like poll, but with one total deadline that a slow sender cannot stretch.
+    pub fn read_before(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        let sealed = self.frames.read_before(&mut self.stream, deadline)?;
+        self.open(sealed)
+    }
+
+    fn open(&mut self, sealed: Vec<u8>) -> io::Result<Vec<u8>> {
         let mut plain = vec![0u8; sealed.len()];
         let n = self.noise.read_message(self.count, &sealed, &mut plain).map_err(io::Error::other)?;
         self.count += 1;
         plain.truncate(n);
-        Ok(Some(plain))
+        Ok(plain)
     }
 }
 

@@ -1,7 +1,9 @@
 // The window for stage 1. Plain on purpose: the real design comes in stage 4.
 use crate::admin;
+use deskbridge_core::control::{Mode, Side, View};
 use deskbridge_core::diagnose::{self, Finding, Fix};
 use deskbridge_core::engine::{Engine, Options, Phase, Snapshot};
+use deskbridge_core::input::Input;
 use deskbridge_core::store::Store;
 use deskbridge_core::{APP_NAME, net};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -13,7 +15,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
-use windows::Win32::UI::Controls::EM_LIMITTEXT;
+use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, EM_LIMITTEXT, IsDlgButtonChecked};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -43,6 +45,16 @@ const CONNECT: usize = 112;
 const MESSAGE: usize = 113;
 const FIX: usize = 114;
 const FORGET: usize = 115;
+const WHERE: usize = 116;
+const LEFT: usize = 117;
+const RIGHT: usize = 118;
+const ABOVE: usize = 119;
+const BELOW: usize = 120;
+const SHARE_HINT: usize = 121;
+const LOCK: usize = 122;
+const KEYS: usize = 123;
+const KEYS_DO: usize = 124;
+const KEYS_NOTE: usize = 125;
 const R_TEXT: usize = 200;
 const R_FIREWALL: usize = 201;
 const R_PRIVATE: usize = 202;
@@ -50,9 +62,12 @@ const R_AGAIN: usize = 203;
 const R_COPY: usize = 204;
 
 const PAIRING: [usize; 11] = [HEAD_1, SHOW_CODE, CODE, CODE_HINT, HEAD_2, LIST, IP_HINT, IP, CODE_IN_HINT, CODE_IN, CONNECT];
+const SHARING: [usize; 10] = [WHERE, LEFT, RIGHT, ABOVE, BELOW, SHARE_HINT, LOCK, KEYS, KEYS_DO, KEYS_NOTE];
+const SIDES: [(usize, Side); 4] = [(LEFT, Side::Left), (RIGHT, Side::Right), (ABOVE, Side::Above), (BELOW, Side::Below)];
 
 struct Ui {
     engine: Arc<Engine>,
+    input: Arc<Input>,
     list: Mutex<Vec<SocketAddrV4>>,
     test: bool,
 }
@@ -72,6 +87,17 @@ fn text_of(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetWindowTextW(h, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string()
+}
+// Setting the mark from here does not send a click back to the window.
+fn set_mark(parent: HWND, id: usize, on: bool) {
+    unsafe {
+        if marked(parent, id) != on {
+            let _ = CheckDlgButton(parent, id as i32, if on { BST_CHECKED } else { BST_UNCHECKED });
+        }
+    }
+}
+fn marked(parent: HWND, id: usize) -> bool {
+    unsafe { IsDlgButtonChecked(parent, id as i32) == BST_CHECKED.0 }
 }
 // Only touches the control when the text really changed, so nothing flickers.
 fn set_text(h: HWND, text: &str) {
@@ -113,7 +139,8 @@ pub fn run(dir: &Path, options: Options, test: bool) {
         }
     };
     let engine = Engine::start(store, options, ready, changed);
-    let _ = UI.set(Ui { engine: engine.clone(), list: Mutex::default(), test });
+    let input = Input::start(&engine, changed);
+    let _ = UI.set(Ui { engine: engine.clone(), input: input.clone(), list: Mutex::default(), test });
 
     unsafe {
         let module: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -156,6 +183,7 @@ pub fn run(dir: &Path, options: Options, test: bool) {
             DispatchMessageW(&msg);
         }
     }
+    input.stop();
     engine.stop();
 }
 
@@ -203,6 +231,18 @@ fn build_main(h: HWND) {
     add(h, w!("EDIT"), "", CODE_IN, boxed | ES_AUTOHSCROLL as u32);
     add(h, w!("BUTTON"), "Connect", CONNECT, tab | BS_DEFPUSHBUTTON as u32);
     label("", MESSAGE);
+    label("", WHERE);
+    // WS_GROUP on the first button and on the text after the last one: the arrow keys stay between them.
+    let choice = show | (BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32;
+    add(h, w!("BUTTON"), "Left", LEFT, choice | WS_GROUP.0);
+    add(h, w!("BUTTON"), "Right", RIGHT, choice);
+    add(h, w!("BUTTON"), "Above", ABOVE, choice);
+    add(h, w!("BUTTON"), "Below", BELOW, choice);
+    add(h, w!("STATIC"), "", SHARE_HINT, show | WS_GROUP.0 | 0x80);
+    add(h, w!("BUTTON"), "Keep the mouse on one screen", LOCK, tab | BS_CHECKBOX as u32);
+    label("Ctrl + Alt + S\nCtrl + Alt + L\nCtrl + Alt + Esc", KEYS);
+    label("switch computers\nkeep the mouse on one screen\nemergency: always gives control back", KEYS_DO);
+    label("Use the left Alt key. The right one does not work for this.", KEYS_NOTE);
     add(h, w!("BUTTON"), "Fix connection", FIX, tab);
     add(h, w!("BUTTON"), "Forget this pairing", FORGET, tab);
     unsafe {
@@ -251,6 +291,15 @@ fn place_main(h: HWND) {
     put(CODE_IN_HINT, body, [24, 358, 120, 22]);
     put(CODE_IN, body, [150, 355, 110, 26]);
     put(CONNECT, body, [304, 351, 132, 34]);
+    put(WHERE, bold, [24, 204, 412, 22]);
+    for (i, (id, _)) in SIDES.into_iter().enumerate() {
+        put(id, body, [24 + 105 * i as i32, 232, 97, 34]);
+    }
+    put(SHARE_HINT, body, [24, 276, 412, 44]);
+    put(LOCK, body, [24, 326, 412, 26]);
+    put(KEYS, body, [24, 368, 126, 66]);
+    put(KEYS_DO, body, [150, 368, 286, 66]);
+    put(KEYS_NOTE, body, [24, 442, 412, 44]);
     put(FIX, body, [24, 532, 150, 36]);
     put(FORGET, body, [276, 532, 160, 36]);
     place_message(h, dpi, body);
@@ -259,7 +308,7 @@ fn place_main(h: HWND) {
 // With the pairing part hidden, the message moves up under the title.
 fn place_message(h: HWND, dpi: u32, font: isize) {
     let paired = UI.get().is_some_and(|ui| ui.engine.peer().is_some());
-    let r = if paired { [24, 96, 412, 200] } else { [24, 402, 412, 110] };
+    let r = if paired { [24, 96, 412, 100] } else { [24, 402, 412, 110] };
     place(h, dpi, font, MESSAGE, r);
 }
 
@@ -286,6 +335,9 @@ fn refresh(h: HWND) {
     unsafe {
         for id in PAIRING {
             let _ = ShowWindow(item(h, id), if unpaired { SW_SHOWNA } else { SW_HIDE });
+        }
+        for id in SHARING {
+            let _ = ShowWindow(item(h, id), if unpaired { SW_HIDE } else { SW_SHOWNA });
         }
         let _ = ShowWindow(item(h, FORGET), if unpaired { SW_HIDE } else { SW_SHOWNA });
         let _ = EnableWindow(item(h, CONNECT), !snap.busy);
@@ -319,6 +371,38 @@ fn refresh(h: HWND) {
         }
     }
     fill_list(h, ui, &snap);
+    show_sharing(h, &snap, ui.input.view());
+}
+
+fn show_sharing(h: HWND, snap: &Snapshot, view: View) {
+    let (name, connected) = match &snap.phase {
+        Phase::NotPaired => return,
+        Phase::Searching { name } => (name, false),
+        Phase::Connected { name, .. } => (name, true),
+    };
+    let edge = match view.side {
+        Side::Left => "left",
+        Side::Right => "right",
+        Side::Above => "top",
+        Side::Below => "bottom",
+    };
+    let hint = match view.mode {
+        _ if !connected => String::new(),
+        _ if !snap.peer_can_control => format!("Update Deskbridge on {name} to share the mouse."),
+        Mode::Away => format!("Your mouse and keyboard are on {name} now."),
+        Mode::Controlled => format!("{name} is controlling this computer."),
+        Mode::Here if view.locked => "The mouse stays on this computer. Ctrl + Alt + S still switches.".into(),
+        Mode::Here => format!("Push the mouse past the {edge} edge to use {name}."),
+    };
+    set_text(item(h, WHERE), &format!("Where is {name}?"));
+    set_text(item(h, SHARE_HINT), &hint);
+    for (id, side) in SIDES {
+        set_mark(h, id, side == view.side);
+    }
+    set_mark(h, LOCK, view.locked);
+    for id in [LEFT, RIGHT, ABOVE, BELOW, LOCK] {
+        unsafe { let _ = EnableWindow(item(h, id), connected && snap.peer_can_control); }
+    }
 }
 
 fn fill_list(h: HWND, ui: &Ui, snap: &Snapshot) {
@@ -406,6 +490,11 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 place_main(h);
             }
+            WM_DISPLAYCHANGE => {
+                if let Some(ui) = UI.get() {
+                    ui.input.screens_changed();
+                }
+            }
             WM_POWERBROADCAST if wp.0 == RESUMED => {
                 if let Some(ui) = UI.get() {
                     ui.engine.refresh();
@@ -418,6 +507,18 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     CONNECT => connect(h, ui),
                     1 if IsWindowVisible(item(h, CONNECT)).as_bool() => connect(h, ui), // Enter key
                     FIX => open_report(),
+                    LOCK => {
+                        ui.input.toggle_lock();
+                        refresh(h);
+                    }
+                    id @ LEFT..=BELOW => {
+                        // Windows also reports a click when a button only gets the focus, so check the mark.
+                        let side = SIDES[id - LEFT].1;
+                        if marked(h, id) && ui.input.view().side != side {
+                            ui.input.set_side(side);
+                            refresh(h);
+                        }
+                    }
                     FORGET => {
                         if alert(Some(h), "Forget the other computer? You will need a new code to connect again.", MB_YESNO | MB_ICONQUESTION) == IDYES {
                             ui.engine.forget();

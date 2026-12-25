@@ -1,6 +1,7 @@
 // Two real engines talking over this PC's own loopback address.
 use deskbridge_core::engine::{Engine, Options, Phase};
-use deskbridge_core::store::Store;
+use deskbridge_core::secure;
+use deskbridge_core::store::{Peer, Store};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
@@ -302,4 +303,44 @@ fn a_closed_app_is_not_mistaken_for_a_firewall() {
     assert_eq!(gather(&b, Some((LOCAL, Some(closed)))).target.unwrap().door, Door::Refused);
     assert!(try_pair(&b, closed, "123456").contains("not open there"));
     b.stop();
+}
+
+#[test]
+fn a_recorded_call_played_back_many_times_cannot_pile_up() {
+    let keys = secure::new_keys();
+    let mut store = Store::open(&folder("replay")).unwrap();
+    store.peer = Some(Peer { key: keys.public, name: "x".into(), addr: None });
+    let server_key = store.keys.public;
+    let e = Engine::start(store, Options { bind: LOCAL, ports: vec![0], discovery: false, ..timing() }, true, || {});
+    // Record what a real caller says first.
+    let fake = TcpListener::bind((LOCAL, 0)).unwrap();
+    let at = fake.local_addr().unwrap();
+    let caller = std::thread::spawn(move || drop(secure::connect_to_peer(TcpStream::connect(at).unwrap(), &keys, &server_key, "x")));
+    let (mut c, _) = fake.accept().unwrap();
+    let mut tape = vec![0; 7];
+    c.read_exact(&mut tape).unwrap();
+    let mut rest = vec![0; u16::from_be_bytes([tape[5], tape[6]]) as usize];
+    c.read_exact(&mut rest).unwrap();
+    tape.extend(rest);
+    drop(c);
+    caller.join().unwrap();
+
+    let mut held = Vec::new();
+    for _ in 0..30 {
+        let mut t = TcpStream::connect((LOCAL, port(&e))).unwrap();
+        t.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let _ = t.write_all(&tape);
+        let mut answer = [0; 3];
+        if t.read_exact(&mut answer).is_ok() && answer[2] == 0 {
+            let _ = t.write_all(&[255, 255]); // Promise a huge message, then stay silent.
+            held.push(t);
+        }
+    }
+    assert!(!held.is_empty() && held.len() <= 8, "{} recordings were let in", held.len());
+    std::thread::sleep(Duration::from_secs(6));
+    for t in &mut held {
+        assert!(t.read_to_end(&mut Vec::new()).is_ok_and(|_| true) || t.write_all(&[1]).is_err(), "still held open");
+    }
+    assert!(!connected(&e));
+    e.stop();
 }

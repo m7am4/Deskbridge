@@ -1,4 +1,5 @@
 // Settings on disk. The private key is locked to this Windows account (DPAPI).
+use crate::control::Side;
 use crate::{DeviceId, clean_name, secure};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddrV4;
@@ -27,6 +28,9 @@ pub struct Store {
     pub keys: secure::Keys,
     pub peer: Option<Peer>,
     pub firewall_asked: bool,
+    // Where the other computer stands, and how often that was changed (the newest choice wins).
+    pub layout_rev: u32,
+    pub side: Side,
 }
 
 pub fn device_id(key: &[u8; 32]) -> DeviceId {
@@ -53,7 +57,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let store = Store { dir: dir.into(), keys: secure::new_keys(), peer: None, firewall_asked: false };
+        let store = Store { dir: dir.into(), keys: secure::new_keys(), peer: None, firewall_asked: false, layout_rev: 0, side: Side::Right };
         store.save()?;
         Ok(store)
     }
@@ -61,8 +65,8 @@ impl Store {
     pub fn save(&self) -> io::Result<()> {
         let sealed = protect(&self.keys.private)?;
         let mut text = format!(
-            "version=1\nprivate={}\npublic={}\nfirewall_asked={}\n",
-            hex(&sealed), hex(&self.keys.public), self.firewall_asked as u8
+            "version=1\nprivate={}\npublic={}\nfirewall_asked={}\nlayout_rev={}\nside={}\n",
+            hex(&sealed), hex(&self.keys.public), self.firewall_asked as u8, self.layout_rev, self.side.code()
         );
         if let Some(p) = &self.peer {
             text += &format!("peer_key={}\npeer_name={}\n", hex(&p.key), clean_name(&p.name));
@@ -90,6 +94,8 @@ fn parse(dir: &Path, text: &str) -> Option<Store> {
         keys: secure::Keys { private, public: unhex(get("public")?)?.try_into().ok()? },
         peer,
         firewall_asked: get("firewall_asked") == Some("1"),
+        layout_rev: get("layout_rev").and_then(|v| v.parse().ok()).unwrap_or(0),
+        side: get("side").and_then(|v| v.parse().ok()).and_then(Side::from_code).unwrap_or(Side::Right),
     })
 }
 

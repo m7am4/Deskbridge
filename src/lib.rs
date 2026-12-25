@@ -1,7 +1,9 @@
+pub mod control;
 pub mod diagnose;
 pub mod discovery;
 pub mod engine;
 pub mod firewall;
+pub mod input;
 pub mod net;
 pub mod secure;
 pub mod store;
