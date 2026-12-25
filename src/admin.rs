@@ -6,12 +6,14 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, Shel
 use windows::core::{HSTRING, PCWSTR, w};
 
 pub const FIREWALL: &str = "firewall";
+pub const NO_FIREWALL: &str = "no-firewall";
 pub const PRIVATE: &str = "private";
 
 pub fn run(what: &str) -> i32 {
     let _com = net::Com::start();
     let result = match what {
         FIREWALL => firewall::allow_on_private(),
+        NO_FIREWALL => firewall::remove_ours(true),
         PRIVATE => net::make_private(),
         _ => return 2,
     };

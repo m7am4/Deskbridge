@@ -139,7 +139,7 @@ pub fn open() {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         }
-        if !ui.ready && !ui.engine.firewall_asked() {
+        if !ui.ready && (ui.installed || !ui.engine.firewall_asked()) {
             let _ = PostMessageW(Some(h), WM_FIREWALL, WPARAM(0), LPARAM(0));
         }
     }

@@ -6,9 +6,13 @@ Share one mouse, keyboard, clipboard and files between two Windows computers. Sm
 
 ## Download
 
-**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.6 MB, Windows 11, nothing to install)
+**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.6 MB, Windows 11)
 
-Right-click the ZIP, choose **Extract All**, then open **Deskbridge.exe** in the **App** folder.
+Open the ZIP, then the **App** folder, then **Deskbridge.exe**. Press **Yes** to install it.
+
+**Updating:** do the same with the new ZIP. It closes the old version, replaces it and starts again. Your pairing stays. Deskbridge never checks the internet by itself.
+
+**Removing:** Windows Settings, Apps, Installed apps, Deskbridge.
 
 [Direct link to Deskbridge.exe](https://github.com/m7am4/Deskbridge/raw/main/App/Deskbridge.exe). Some networks block this one. If it fails, use the ZIP.
 

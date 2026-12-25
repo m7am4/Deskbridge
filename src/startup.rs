@@ -45,6 +45,19 @@ pub fn enabled() -> bool {
     points_here(&String::from_utf16_lossy(&wide), &exe) && !turned_off
 }
 
+// After installing: an existing "Start with Windows" starts the installed copy from now on.
+pub fn follow(exe: &std::path::Path) {
+    if read(RUN, RRF_RT_REG_SZ).is_some() {
+        let _ = write(&format!("\"{}\"", exe.display()));
+    }
+}
+
+fn write(quoted: &str) -> Result<(), String> {
+    let line = HSTRING::from(format!("{quoted} --tray"));
+    let bytes = (line.len() as u32 + 1) * 2;
+    done(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(line.as_ptr().cast()), bytes) })
+}
+
 pub fn set(on: bool) -> Result<(), String> {
     if PRETEND.load(SeqCst) != 0 {
         PRETEND.store(1 + on as u8, SeqCst);
@@ -58,9 +71,7 @@ pub fn set(on: bool) -> Result<(), String> {
         return gone(RUN);
     }
     let exe = quoted_exe().ok_or("Could not find the Deskbridge file.")?;
-    let line = HSTRING::from(format!("{exe} --tray"));
-    let bytes = (line.len() as u32 + 1) * 2;
-    done(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(line.as_ptr().cast()), bytes) })?;
+    write(&exe)?;
     gone(APPROVED)
 }
 

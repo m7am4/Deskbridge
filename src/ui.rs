@@ -45,6 +45,7 @@ struct Ui {
     title: String,
     test: bool,
     ready: bool,
+    installed: bool, // Just now, in a new place.
 }
 static UI: OnceLock<Ui> = OnceLock::new();
 static OWNER: AtomicIsize = AtomicIsize::new(0);
@@ -135,7 +136,7 @@ fn firewall_ready() -> bool {
     read().is_ok_and(|f| f.on_private == Verdict::Allowed || !f.on)
 }
 
-pub fn run(dir: &Path, options: Options, test: bool, hidden: bool) {
+pub fn run(dir: &Path, options: Options, test: bool, hidden: bool, installed: bool) {
     let store = match Store::open(dir) {
         Ok(s) => s,
         Err(e) => {
@@ -166,7 +167,7 @@ pub fn run(dir: &Path, options: Options, test: bool, hidden: bool) {
     } else {
         Share::start(&engine, folder, changed)
     };
-    let _ = UI.set(Ui { engine, input, share, title: title.clone(), test, ready });
+    let _ = UI.set(Ui { engine, input, share, title: title.clone(), test, ready, installed });
 
     unsafe {
         let classes: [(PCWSTR, WndProc); 4] = [

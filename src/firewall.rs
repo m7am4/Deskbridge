@@ -8,6 +8,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, IUnknown, Interface, Result};
 
 pub const PRIVATE: i32 = 2;
+const NAMES: [&str; 2] = ["Deskbridge (connection)", "Deskbridge (find computers)"];
 const TCP: i32 = 6;
 const UDP: i32 = 17;
 const ANY_PROTOCOL: i32 = 256;
@@ -72,6 +73,10 @@ fn policy() -> Result<INetFwPolicy2> {
 
 fn our_rules(policy: &INetFwPolicy2) -> Result<Vec<(INetFwRule, Rule)>> {
     let exe = exe_path();
+    rules_where(policy, |_, app| app.eq_ignore_ascii_case(&exe))
+}
+
+fn rules_where(policy: &INetFwPolicy2, wanted: impl Fn(&INetFwRule, &str) -> bool) -> Result<Vec<(INetFwRule, Rule)>> {
     let mut found = Vec::new();
     unsafe {
         let list: IEnumVARIANT = policy.Rules()?._NewEnum()?.cast()?;
@@ -82,7 +87,7 @@ fn our_rules(policy: &INetFwPolicy2) -> Result<Vec<(INetFwRule, Rule)>> {
             }
             let Ok(rule) = IUnknown::try_from(&item[0]).and_then(|u| u.cast::<INetFwRule>()) else { continue };
             let app = rule.ApplicationName().map(|a| String::from_utf16_lossy(&a)).unwrap_or_default();
-            if !app.eq_ignore_ascii_case(&exe) {
+            if !wanted(&rule, &app) {
                 continue;
             }
             let info = describe(&rule)?;
@@ -166,8 +171,8 @@ pub fn allow_on_private() -> Result<()> {
         let exe = exe_path();
         let tcp = format!("{}-{}", TCP_PORTS[0], TCP_PORTS[TCP_PORTS.len() - 1]);
         for (name, protocol, port, ports) in [
-            ("Deskbridge (connection)", TCP, TCP_PORTS[0], tcp),
-            ("Deskbridge (find computers)", UDP, DISCOVERY_PORT, DISCOVERY_PORT.to_string()),
+            (NAMES[0], TCP, TCP_PORTS[0], tcp),
+            (NAMES[1], UDP, DISCOVERY_PORT, DISCOVERY_PORT.to_string()),
         ] {
             let allowed: Vec<Rule> = rules.iter().filter(|r| r.allow).cloned().collect();
             if verdict(&allowed, &exe, PRIVATE, protocol, port) == Verdict::Allowed {
@@ -176,7 +181,31 @@ pub fn allow_on_private() -> Result<()> {
             policy.Rules()?.Add(&new_rule(name, &exe, protocol, &ports)?)?;
         }
     }
+    // Permissions for places Deskbridge no longer runs from.
+    let _ = remove_ours(false);
     Ok(())
+}
+
+// Removes only rules this app made itself: its own two names, for a file called Deskbridge.exe.
+// Windows deletes by name, so each rule first gets a name nobody else has.
+pub fn remove_ours(here_too: bool) -> Result<()> {
+    let (policy, here) = (policy()?, exe_path());
+    let ours = rules_where(&policy, |rule, app| {
+        let name = unsafe { rule.Name() }.map(|n| String::from_utf16_lossy(&n)).unwrap_or_default();
+        made_by_us(&name, app) && (here_too || !app.eq_ignore_ascii_case(&here))
+    })?;
+    for (n, (rule, _)) in ours.iter().enumerate() {
+        let name = BSTR::from(format!("Deskbridge (removing {n} {})", std::process::id()));
+        unsafe {
+            rule.SetName(&name)?;
+            policy.Rules()?.Remove(&name)?;
+        }
+    }
+    Ok(())
+}
+
+fn made_by_us(name: &str, app: &str) -> bool {
+    NAMES.contains(&name) && app.to_lowercase().ends_with("\\deskbridge.exe")
 }
 
 #[cfg(test)]
@@ -206,6 +235,13 @@ mod tests {
         assert_eq!(made.profiles, PRIVATE);
         assert_eq!(check(&[made.clone()], PRIVATE), Verdict::Allowed);
         assert_eq!(check(&[made], 4), Verdict::NoRule);
+    }
+
+    #[test]
+    fn only_our_own_rules_are_removed() {
+        assert!(made_by_us("Deskbridge (connection)", "D:\\Old\\deskbridge.exe"));
+        assert!(!made_by_us("deskbridge.exe", "D:\\Old\\deskbridge.exe"));
+        assert!(!made_by_us("Deskbridge (connection)", "D:\\Other.exe"));
     }
 
     #[test]

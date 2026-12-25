@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod admin;
+mod install;
 mod startup;
 mod ui;
 
@@ -32,8 +33,16 @@ fn main() {
             discovery: false,
             ..Options::default()
         };
-        return ui::run(&std::env::temp_dir().join(format!("Deskbridge-test-{n}")), options, true, hidden);
+        return ui::run(&std::env::temp_dir().join(format!("Deskbridge-test-{n}")), options, true, hidden, false);
     }
+
+    if arg(0) == Some("--uninstall") {
+        return install::uninstall();
+    }
+    if !hidden && install::at_start() {
+        return;
+    }
+    let installed = args.iter().any(|a| a == "--installed");
 
     let _one = unsafe { CreateMutexW(None, false, w!("Local\\Deskbridge-running")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
@@ -42,5 +51,5 @@ fn main() {
         }
         return;
     }
-    ui::run(&store::default_dir(), Options::default(), false, hidden);
+    ui::run(&store::default_dir(), Options::default(), false, hidden, installed);
 }
