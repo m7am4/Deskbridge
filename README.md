@@ -6,7 +6,7 @@ Share one mouse, keyboard, clipboard and files between two Windows computers. Sm
 
 ## Download
 
-**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.5 MB, Windows 11, nothing to install)
+**[Download Deskbridge (ZIP)](https://github.com/m7am4/Deskbridge/archive/refs/heads/main.zip)** (0.6 MB, Windows 11, nothing to install)
 
 Right-click the ZIP, choose **Extract All**, then open **Deskbridge.exe** in the **App** folder.
 
