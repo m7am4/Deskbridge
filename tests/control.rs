@@ -330,3 +330,32 @@ fn pause_gives_control_back_and_stops_switching_on_both() {
     cross(&p);
     assert_eq!(p.b.peer_monitors(), p.a.hands.monitors);
 }
+
+#[test]
+fn alt_tab_ends_on_the_computer_where_it_began() {
+    let p = normal();
+    p.a.hands.move_to(1919, 540);
+    // Alt held here: pushing at the edge must not split Alt and Tab over two computers.
+    assert!(!key(&p.a, 0xA4, true));
+    assert!(!nudge(&p.a, 9, 0));
+    assert!(!key(&p.a, 0x09, true));
+    key(&p.a, 0x09, false);
+    key(&p.a, 0xA4, false);
+    cross(&p);
+    // Held there: pushing back must not either.
+    assert!(key(&p.a, 0xA4, true));
+    wait("alt there", || down(&p.b) == 1);
+    nudge(&p.a, -400, 0);
+    assert!(key(&p.a, 0x09, true));
+    wait("both there", || down(&p.b) == 2);
+    assert_eq!(mode(&p.b), Mode::Controlled);
+    key(&p.a, 0x09, false);
+    key(&p.a, 0xA4, false);
+    wait("released", || down(&p.b) == 0);
+    nudge(&p.a, -400, 0);
+    wait("home", || mode(&p.a) == Mode::Here);
+    // A release that Windows hid from us does not block the edge for ever.
+    key(&p.a, 0xA4, true);
+    p.a.hands.missed.lock().unwrap().push(0xA4);
+    cross(&p);
+}

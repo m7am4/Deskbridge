@@ -14,6 +14,8 @@ const VK_SWITCH: u8 = b'S';
 const VK_LOCK: u8 = b'L';
 const VK_LEFT_ALT: u8 = 0xA4;
 const VK_CONTROLS: [u8; 2] = [0xA2, 0xA3];
+// Both Alt keys and both Windows keys. Alt + Tab must end on the computer where it began.
+const VK_FINISH_FIRST: [u8; 4] = [0xA4, 0xA5, 0x5B, 0x5C];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -505,7 +507,9 @@ impl<H: Hands> Desk<H> {
             return false;
         }
         let Some(along) = crossing(&s.monitors, s.side, self.hands.cursor(), to) else { return false };
-        if self.hands.mouse_is_trapped() {
+        // Ask Windows too: a release that was hidden from us must not block the edge for ever.
+        let busy = s.held_here.iter().filter_map(|id| s.held.get(id)).any(|vk| VK_FINISH_FIRST.contains(vk) && self.hands.is_down(*vk));
+        if busy || self.hands.mouse_is_trapped() {
             return false;
         }
         if s.mode == Mode::Controlled {
@@ -692,7 +696,8 @@ impl<H: Hands> Desk<H> {
                 let scale = m.dpi as f64 / s.their_dpi;
                 let to = (s.pos.0 + dx as f64 * scale, s.pos.1 + dy as f64 * scale);
                 let to_px = (to.0.floor() as i32, to.1.floor() as i32);
-                if !s.locked && s.pressed_buttons.is_empty() {
+                let busy = s.pressed.iter().any(|(_, _, vk)| VK_FINISH_FIRST.contains(vk));
+                if !s.locked && !busy && s.pressed_buttons.is_empty() {
                     if let Some(along) = crossing(&s.monitors, s.side, from, to_px) {
                         return self.hand_back(s, along);
                     }

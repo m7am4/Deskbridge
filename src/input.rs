@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
@@ -20,6 +21,7 @@ use windows::core::{BOOL, w};
 const UPDATE: u32 = WM_APP + 1;
 const QUIT: u32 = WM_APP + 2;
 const COVER: i32 = 64;
+const EMERGENCY: i32 = 1;
 // Marks fake events made by the automatic test. A --test copy obeys only its own mark, never the real mouse.
 const TEST_MARK: usize = 0x7E5700;
 
@@ -106,6 +108,31 @@ impl Input {
         unsafe { let _ = SetCursorPos(to.0, to.1); }
     }
 
+    // While the mouse is away: make sure the keyboard can be seen, and keep the hidden mouse on its cover.
+    unsafe fn keep_hold(&self, cover: HWND, keys_from: &mut Option<HWND>) {
+        unsafe {
+            if self.desk.view().mode != Mode::Away {
+                return;
+            }
+            let front = GetForegroundWindow();
+            // First the keyboard: until then Windows also refuses to move the mouse for us.
+            if front != cover && hides_keys(front) {
+                keys_from.get_or_insert(front);
+                click_takes_keys(cover, true);
+                // Windows ignores a plain request here, but a window that is restored does come to the front.
+                let _ = ShowWindow(cover, SW_MINIMIZE);
+                let _ = ShowWindow(cover, SW_RESTORE);
+                let _ = SetForegroundWindow(cover);
+            }
+            let mut at = POINT::default();
+            if GetCursorPos(&mut at).is_err() || WindowFromPoint(at) != cover {
+                if let Some(to) = hide_mouse(cover) {
+                    self.jump(self.desk.hands.cursor(), to);
+                }
+            }
+        }
+    }
+
     // The thread that owns the hooks. It does nothing at all until a computer is connected.
     fn watch(&self, ready: std::sync::mpsc::Sender<()>) {
         unsafe {
@@ -119,9 +146,11 @@ impl Input {
             let (mut fast, mut slow) = (0usize, 0usize);
             let mut away = false;
             let mut before = (0, 0);
+            let mut keys_from: Option<HWND> = None; // The window that had the keyboard before we took it.
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 match msg.message {
                     QUIT => break,
+                    WM_HOTKEY => self.desk.emergency(),
                     UPDATE => {
                         let view = self.desk.view();
                         if view.linked && !view.paused {
@@ -134,11 +163,19 @@ impl Input {
                         let at = self.desk.hands.at.lock().unwrap().take();
                         if view.mode == Mode::Away && !away {
                             before = self.desk.hands.cursor();
+                            // Windows can drop one of the two without a word, so start each visit with new ones.
+                            hooks.off();
+                            hooks.on();
                             if let Some(to) = hide_mouse(cover) {
                                 self.jump(before, to);
                             }
+                            self.keep_hold(cover, &mut keys_from);
                         } else if view.mode != Mode::Away && away {
+                            if let Some(window) = keys_from.take().filter(|_| GetForegroundWindow() == cover) {
+                                let _ = SetForegroundWindow(window);
+                            }
                             let _ = ShowWindow(cover, SW_HIDE);
+                            click_takes_keys(cover, false);
                             // When being controlled, the other computer already placed the mouse.
                             if view.mode == Mode::Here {
                                 let to = at.unwrap_or(before);
@@ -151,6 +188,9 @@ impl Input {
                     WM_TIMER if msg.wParam.0 == fast => {
                         if let Some(engine) = self.desk.hands.engine.upgrade() {
                             self.desk.tick(engine.last_heard());
+                        }
+                        if away {
+                            self.keep_hold(cover, &mut keys_from);
                         }
                     }
                     WM_TIMER => {
@@ -212,12 +252,17 @@ impl Hooks {
             LAST_EVENT.store(GetTickCount(), SeqCst);
             self.mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), Some(module), 0).ok();
             self.keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module), 0).ok();
+            if TEST_COPY.load(SeqCst) == 0 {
+                // Reaches us even when an administrator window hides the keyboard from the hook.
+                let _ = RegisterHotKey(None, EMERGENCY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+            }
             self.screen = Some(SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, None, Some(on_screen_switch), 0, 0, WINEVENT_OUTOFCONTEXT));
         }
     }
 
     fn off(&mut self) {
         unsafe {
+            let _ = UnregisterHotKey(None, EMERGENCY);
             for hook in [self.mouse.take(), self.keys.take()].into_iter().flatten() {
                 let _ = UnhookWindowsHookEx(hook);
             }
@@ -329,6 +374,41 @@ unsafe fn make_cover() -> HWND {
         let h = CreateWindowExW(style, class, w!(""), WS_POPUP, 0, 0, COVER, COVER, None, None, Some(module), None).unwrap_or_default();
         let _ = SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA);
         h
+    }
+}
+
+fn click_takes_keys(cover: HWND, on: bool) {
+    unsafe {
+        let style = GetWindowLongPtrW(cover, GWL_EXSTYLE);
+        let no = WS_EX_NOACTIVATE.0 as isize;
+        SetWindowLongPtrW(cover, GWL_EXSTYLE, if on { style & !no } else { style | no });
+    }
+}
+
+fn is_admin(process: HANDLE) -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let (mut info, mut size) = (TOKEN_ELEVATION::default(), 0);
+        let ok = GetTokenInformation(token, TokenElevation, Some((&raw mut info).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut size).is_ok();
+        let _ = CloseHandle(token);
+        ok && info.TokenIsElevated != 0
+    }
+}
+
+// Windows shows a normal app no keys while an administrator window is in front.
+fn hides_keys(window: HWND) -> bool {
+    unsafe {
+        let mut id = 0;
+        if window.is_invalid() || GetWindowThreadProcessId(window, Some(&mut id)) == 0 || is_admin(GetCurrentProcess()) {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { return false };
+        let admin = is_admin(process);
+        let _ = CloseHandle(process);
+        admin
     }
 }
 
