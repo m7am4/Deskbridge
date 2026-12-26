@@ -8,9 +8,10 @@ use deskbridge_core::share::Share;
 use deskbridge_core::sound::Sound;
 use deskbridge_core::store::Store;
 use deskbridge_core::{APP_NAME, net};
+use crate::update::Answer;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +35,7 @@ const WM_REPORT: u32 = WM_APP + 2;
 const WM_SHOW_ME: u32 = WM_APP + 3;
 const WM_TRAY: u32 = WM_APP + 4;
 const WM_FIREWALL: u32 = WM_APP + 5;
+const WM_UPDATE: u32 = WM_APP + 6;
 const RESUMED: usize = 0x12;
 const TIMER_TIDY: usize = 1;
 const TIMER_TRAY: usize = 2;
@@ -90,6 +92,35 @@ fn add(parent: HWND, class: PCWSTR, text: &str, id: usize, style: u32) -> HWND {
 }
 fn alert(parent: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     unsafe { MessageBoxW(parent, &HSTRING::from(text), &HSTRING::from(APP_NAME), style) }
+}
+
+// ---- What the Update button found, told to the window from another thread ----
+
+pub fn busy_updating() {
+    unsafe { let _ = PostMessageW(Some(hwnd(&OWNER)), WM_REFRESH, WPARAM(0), LPARAM(0)); }
+}
+
+static ANSWER: Mutex<Option<Answer>> = Mutex::new(None);
+
+pub fn alert_later(answer: Answer) {
+    *ANSWER.lock().unwrap() = Some(answer);
+    unsafe { let _ = PostMessageW(Some(hwnd(&OWNER)), WM_UPDATE, WPARAM(0), LPARAM(0)); }
+}
+
+fn update_answer() {
+    refresh_all();
+    let Some(answer) = ANSWER.lock().unwrap().take() else { return };
+    let main = Some(hwnd(&MAIN)).filter(|h| !h.is_invalid());
+    match answer {
+        Answer::Say(text) => {
+            alert(main, &text, MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
+        Answer::Offer(version, text) => {
+            if alert(main, &text, MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES {
+                crate::update::download(version);
+            }
+        }
+    }
 }
 
 // Only in test copies: a fixed look and size, so pictures can be made without changing Windows.
@@ -267,6 +298,7 @@ unsafe extern "system" fn owner_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh_all();
             }
             WM_SHOW_ME => window::open(),
+            WM_UPDATE => update_answer(),
             WM_TRAY => tray::clicked(h, wp, lp),
             WM_TIMER if wp.0 == TIMER_TIDY => {
                 let _ = KillTimer(Some(h), TIMER_TIDY);

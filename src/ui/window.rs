@@ -3,7 +3,7 @@ use super::controls::{self, Kind};
 use super::map::{self, Scene};
 use super::paint::{self, Font, Rect, px, text_width, theme};
 use super::{MAIN, MAIN_CLASS, OWNER, REPORT, WM_FIREWALL, WM_SHOW_ME, Ui, add, alert, hwnd, item, module, report, set_text, text_of, tray, ui};
-use crate::startup;
+use crate::{startup, update};
 use deskbridge_core::control::{Mode, Monitor, Side, View};
 use deskbridge_core::diagnose::Fix;
 use deskbridge_core::engine::{Phase, Snapshot};
@@ -56,6 +56,7 @@ const SHORTCUTS: usize = 132;
 const TRANSFER: usize = 133;
 const HEAR: usize = 134;
 const MIC: usize = 135;
+const UPDATE: usize = 136;
 
 const PAIRING: [usize; 11] = [HEAD_1, SHOW_CODE, CODE_HINT, HEAD_2, LIST, IP_HINT, IP, CODE_IN_HINT, CODE_IN, CONNECT, MESSAGE];
 const PAIRED: [usize; 4] = [MAP, TRANSFER, SHORTCUTS, FORGET];
@@ -194,6 +195,7 @@ fn build(h: HWND) {
     controls::button(h, SEND, Kind::Outline, "Send files...");
     controls::button(h, OPEN_FOLDER, Kind::Outline, "Open folder");
     controls::button(h, FIX, Kind::Link, "Fix connection");
+    controls::button(h, UPDATE, Kind::Link, "Update");
     controls::button(h, SHORTCUTS, Kind::Link, "Shortcuts");
     controls::button(h, FORGET, Kind::Link, "Forget");
     controls::label(h, ABOUT_ME, Kind::QuietRight, "");
@@ -204,7 +206,7 @@ fn build(h: HWND) {
         SendMessageW(h, WM_CHANGEUISTATE, Some(WPARAM(UIS_INITIALIZE as usize)), None);
         DragAcceptFiles(h, true);
     }
-    for id in [STATUS, DETAIL, FIX, ABOUT_ME] {
+    for id in [STATUS, DETAIL, FIX, UPDATE, ABOUT_ME] {
         show(h, id, true);
     }
 }
@@ -258,7 +260,7 @@ fn arrange(h: HWND, s: Screen) {
         put(MESSAGE, Font::Small, 28.0, 440.0, 404.0, 56.0);
     }
     let (mut x, y) = (22.0, height(s.paired) - 49.0);
-    let links: &[usize] = if s.paired { &[FIX, SHORTCUTS, FORGET] } else { &[FIX] };
+    let links: &[usize] = if s.paired { &[UPDATE, FIX, SHORTCUTS, FORGET] } else { &[UPDATE, FIX] };
     for &id in links {
         let w = text_width(Font::Link, &text_of(item(h, id))) + 12.0;
         put(id, Font::Link, x, y, w, 28.0);
@@ -342,6 +344,7 @@ pub fn refresh(h: HWND) {
         unsafe { let _ = InvalidateRect(Some(h), None, true); }
     }
     show(h, OPEN_FOLDER, paired && !now.keys && ui.share.arrived().is_some());
+    enable(h, UPDATE, !update::busy());
     keep_focus(h);
 }
 
@@ -590,6 +593,7 @@ fn pressed(h: HWND, ui: &Ui, id: usize) {
         CLIPBOARD => ui.share.set_enabled(!ui.share.enabled()),
         HEAR => ui.sound.set_hearing(!ui.sound.hearing()),
         MIC => ui.sound.set_lending(!ui.sound.lending()),
+        UPDATE => update::check(),
         LOCK => ui.input.toggle_lock(),
         STARTUP => {
             if let Err(why) = startup::set(!startup::enabled()) {

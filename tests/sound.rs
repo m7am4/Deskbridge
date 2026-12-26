@@ -1,5 +1,5 @@
 // Two computers sharing sound, with pretend speakers and microphones. The real devices are in tests/audio.rs.
-use deskbridge_core::audio::{Devices, From, Give, Next, RATE, Take, To};
+use deskbridge_core::audio::{Devices, From, Give, Look, Next, RATE, Take, To};
 use deskbridge_core::engine::{Engine, Options, Phase};
 use deskbridge_core::sound::Sound;
 use deskbridge_core::store::Store;
@@ -17,6 +17,7 @@ struct Room {
     says: Mutex<Option<i16>>, // What every recording here contains. None = the device is broken.
     has_spare: AtomicBool,
     broken_player: AtomicBool,
+    muted: AtomicBool,
     played: Mutex<Vec<(To, i16)>>, // Every piece that was more than silence.
     recording: AtomicUsize,
     playing: AtomicUsize,
@@ -69,6 +70,9 @@ impl Devices for Pretend {
     fn spare(&self) -> Option<String> {
         self.0.has_spare.load(SeqCst).then(|| "Microphone (Spare One)".into())
     }
+    fn look(&self, mic: bool) -> Option<Look> {
+        Some(Look { name: if mic { "Microphone (Desk)" } else { "Speakers (Desk)" }.into(), muted: self.0.muted.load(SeqCst) })
+    }
 }
 
 struct Pc { dir: PathBuf, engine: Arc<Engine>, sound: Arc<Sound>, room: Arc<Room> }
@@ -111,6 +115,25 @@ fn pair() -> (Pc, Pc) {
     (a, b)
 }
 
+// The reasons why somebody hears nothing although everything is connected.
+#[test]
+fn silence_and_mute_are_explained() {
+    let (a, b) = pair();
+    b.room.has_spare.store(true, SeqCst);
+    a.sound.set_hearing(true);
+    until("silent there", || a.sound.status().is_some_and(|s| s == "Hearing B, but nothing is playing there."));
+    b.say(50);
+    until("not silent", || a.sound.status().unwrap() == "You hear B on Desk.");
+    a.room.muted.store(true, SeqCst);
+    assert!(a.sound.status().unwrap().starts_with("Sound is muted on this computer"));
+    a.sound.set_lending(true);
+    until("lent", || a.sound.flowing()[1]);
+    assert_eq!(a.sound.status().unwrap(), "Mic is muted in Windows: Desk.");
+    a.room.muted.store(false, SeqCst);
+    a.say(-1); // The pretend microphone adds one, so this is silence.
+    until("silent microphone", || a.sound.status().unwrap().contains("only gives silence"));
+}
+
 // Both ways round, because only one of the two computers can call the other.
 #[test]
 fn each_computer_can_hear_the_other() {
@@ -119,7 +142,7 @@ fn each_computer_can_hear_the_other() {
         there.say(500);
         here.sound.set_hearing(true);
         until("sound", || here.plays((To::Speakers, 500)));
-        assert!(here.sound.status().unwrap().starts_with("You hear"));
+        assert_eq!(here.sound.status().unwrap(), format!("You hear {} on Desk.", here.engine.peer().unwrap().name));
         assert!(there.sound.status().unwrap().contains("is playing this computer's sound"));
         here.sound.set_hearing(false);
         until("devices closed", || here.devices_in_use() + there.devices_in_use() == 0);
@@ -144,7 +167,7 @@ fn the_microphone_goes_to_the_spare_one_there() {
     a.sound.set_lending(true);
     until("voice", || b.plays((To::Spare, 41)));
     assert_eq!(a.sound.status().unwrap(), "Mic is live. Choose Spare One there.");
-    assert!(b.sound.status().unwrap().contains("microphone of A is live"));
+    assert_eq!(b.sound.status().unwrap(), "A's mic is live. Choose Spare One.");
     a.sound.set_lending(false);
     until("microphone closed", || a.devices_in_use() + b.devices_in_use() == 0);
 }

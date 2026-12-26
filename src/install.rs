@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
 const LIST_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Deskbridge");
-type Version = (u16, u16, u16);
+pub type Version = (u16, u16, u16);
 
 #[derive(Debug, PartialEq)]
 enum Plan {
@@ -32,12 +32,12 @@ fn plan(installed: Option<Version>, mine: Version) -> Plan {
     }
 }
 
-fn my_version() -> Version {
+pub fn my_version() -> Version {
     let mut n = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap_or(0));
     (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
 }
 
-fn version_of(exe: &Path) -> Option<Version> {
+pub fn version_of(exe: &Path) -> Option<Version> {
     let path = HSTRING::from(exe.as_os_str());
     unsafe {
         let size = GetFileVersionInfoSizeW(&path, None);
@@ -67,16 +67,17 @@ fn ask(text: &str, style: MESSAGEBOX_STYLE) -> bool {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP_NAME), style | MB_SETFOREGROUND) == IDYES }
 }
 
-fn show(v: Version) -> String {
+pub fn show(v: Version) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
-fn open(exe: &Path, arg: Option<&str>) -> io::Result<()> {
+pub fn open(exe: &Path, arg: Option<&str>) -> io::Result<()> {
     std::process::Command::new(exe).args(arg).current_dir(exe.parent().unwrap_or(exe)).spawn().map(|_| ())
 }
 
 // True when this process has nothing more to do.
-pub fn at_start() -> bool {
+// agreed: the Update button already asked.
+pub fn at_start(agreed: bool) -> bool {
     let (Ok(me), Some(home)) = (std::env::current_exe(), home()) else { return false };
     let target = home.join("Deskbridge.exe");
     if same_file(&me, &target) {
@@ -97,7 +98,7 @@ pub fn at_start() -> bool {
         }
         Plan::Update => {
             let text = format!("Update Deskbridge from {} to {}?\n\nYour pairing and settings are kept.", show(installed.unwrap_or_default()), show(my_version()));
-            if !ask(&text, MB_YESNO | MB_ICONQUESTION) {
+            if !agreed && !ask(&text, MB_YESNO | MB_ICONQUESTION) {
                 return open(&target, None).is_ok();
             }
             false

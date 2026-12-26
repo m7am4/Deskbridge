@@ -3,6 +3,7 @@ mod admin;
 mod install;
 mod startup;
 mod ui;
+mod update;
 
 use deskbridge_core::{engine::Options, store};
 use std::net::Ipv4Addr;
@@ -39,7 +40,7 @@ fn main() {
     if arg(0) == Some("--uninstall") {
         return install::uninstall();
     }
-    if !hidden && install::at_start() {
+    if !hidden && install::at_start(args.iter().any(|a| a == "--update")) {
         return;
     }
     let installed = args.iter().any(|a| a == "--installed");
@@ -51,5 +52,6 @@ fn main() {
         }
         return;
     }
+    update::tidy();
     ui::run(&store::default_dir(), Options::default(), false, hidden, installed);
 }

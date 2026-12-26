@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::*;
 use windows::Win32::System::Com::*;
@@ -30,6 +31,12 @@ pub enum To {
     Spare,
 }
 
+// What the user should know about a device.
+pub struct Look {
+    pub name: String,
+    pub muted: bool,
+}
+
 pub enum Next {
     Play,
     Rest, // Nothing to play for a while: lets the sound card sleep. The next question may wait for sound.
@@ -46,6 +53,8 @@ pub trait Devices: Send + Sync {
     fn play(&self, to: To, take: Take) -> Result<()>;
     // The name that apps show for the spare microphone, if this computer has one.
     fn spare(&self) -> Option<String>;
+    // The usual microphone or the speakers.
+    fn look(&self, mic: bool) -> Option<Look>;
 }
 
 pub struct Windows {
@@ -81,6 +90,11 @@ impl Devices for Windows {
     fn spare(&self) -> Option<String> {
         let _com = crate::net::Com::start();
         spare(eCapture).map(|(_, name)| name)
+    }
+
+    fn look(&self, mic: bool) -> Option<Look> {
+        let _com = crate::net::Com::start();
+        look(mic).ok()
     }
 }
 
@@ -174,17 +188,45 @@ fn missing() -> windows::core::Error {
     HRESULT(0x80070490u32 as i32).into() // "Element not found"
 }
 
+// Installing a spare pair may make it the usual device. Sound sent there would never be heard, so the first real one is used.
 fn speakers() -> Result<IMMDevice> {
-    unsafe { all()?.GetDefaultAudioEndpoint(eRender, eConsole) }
+    real(eRender, eConsole)
 }
 
-// The usual microphone. Never the spare one: that would send the other computer's own voice back.
+// Never the spare one: that would send the other computer's own voice back.
 fn microphone() -> Result<IMMDevice> {
-    let usual = unsafe { all()?.GetDefaultAudioEndpoint(eCapture, eCommunications) }?;
+    real(eCapture, eCommunications)
+}
+
+fn real(flow: EDataFlow, role: ERole) -> Result<IMMDevice> {
+    let usual = unsafe { all()?.GetDefaultAudioEndpoint(flow, role) }?;
     if !is_spare(&name_of(&usual)) {
         return Ok(usual);
     }
-    working(eCapture).into_iter().find(|(_, name)| !is_spare(name)).map(|(d, _)| d).ok_or_else(missing)
+    working(flow).into_iter().find(|(_, name)| !is_spare(name)).map(|(d, _)| d).ok_or_else(missing)
+}
+
+// "Speakers (Realtek Audio)": the part in brackets says which one it is. VB-CABLE has it the other way round.
+pub fn short(name: &str) -> &str {
+    match name.split_once('(') {
+        Some((before, inside)) if inside.starts_with("VB-Audio") => before.trim(),
+        Some((_, inside)) => inside.strip_suffix(')').unwrap_or(inside),
+        None => name,
+    }
+}
+
+fn look(mic: bool) -> Result<Look> {
+    unsafe {
+        let device = if mic { microphone()? } else { speakers()? };
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        let mut muted = volume.GetMute()?.as_bool() || volume.GetMasterVolumeLevelScalar()? < 0.005;
+        if !mic {
+            // Windows also has a volume for each app.
+            let ours: ISimpleAudioVolume = device.Activate::<IAudioSessionManager>(CLSCTX_ALL, None)?.GetSimpleAudioVolume(None, 0)?;
+            muted |= ours.GetMute()?.as_bool() || ours.GetMasterVolume()? < 0.005;
+        }
+        Ok(Look { name: name_of(&device), muted })
+    }
 }
 
 // ---- Opening a device ----
@@ -452,6 +494,14 @@ fn play(to: To, take: Take) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_short_and_findable() {
+        assert_eq!(short("Microphone (Steam Streaming Microphone)"), "Steam Streaming Microphone");
+        assert_eq!(short("Speakers (Realtek(R) Audio)"), "Realtek(R) Audio");
+        assert_eq!(short("CABLE Output (VB-Audio Virtual Cable)"), "CABLE Output");
+        assert_eq!(short("Headset"), "Headset");
+    }
 
     #[test]
     fn formats_are_understood() {

@@ -1,6 +1,6 @@
 // Hear the other computer here, and lend it this microphone.
 // Each direction has its own connection, so sound never holds up the mouse. Nothing is ever saved.
-use crate::audio::{Devices, From, Next, RATE, To};
+use crate::audio::{Devices, From, Next, RATE, To, short};
 use crate::engine::{Courier, Engine, Phase};
 use crate::secure::{Link, Receiver, Sender};
 use std::collections::VecDeque;
@@ -41,9 +41,16 @@ struct Live {
     line: Line,
     sender: Arc<Sender>,
     over: AtomicBool,
+    loud: Mutex<Instant>, // When there was last more than silence.
 }
 
 impl Live {
+    fn heard<'a>(&self, mut sound: impl Iterator<Item = &'a i16>) {
+        if sound.any(|v| v.unsigned_abs() > 2) {
+            *self.loud.lock().unwrap() = Instant::now();
+        }
+    }
+
     fn end(&self) {
         self.over.store(true, SeqCst);
         self.sender.close();
@@ -153,7 +160,15 @@ impl Sound {
     pub fn status(&self) -> Option<String> {
         let name = self.engine.peer()?.name;
         let [hearing, lending, heard, borrowing] = self.flowing();
+        let silent = |line: Line| self.live.lock().unwrap().iter().any(|l| l.line == line && l.loud.lock().unwrap().elapsed() > Duration::from_secs(3));
         if lending {
+            let mic = self.devices.look(true);
+            if let Some(mic) = mic.filter(|m| m.muted) {
+                return Some(format!("Mic is muted in Windows: {}.", short(&mic.name)));
+            }
+            if silent(Line::Lending) {
+                return Some("Mic is live, but it only gives silence.".into());
+            }
             return Some(format!("Mic is live. Choose {} there.", self.spare.lock().unwrap()));
         }
         if let Some(problem) = self.problem.lock().unwrap().clone() {
@@ -163,8 +178,20 @@ impl Sound {
         if (self.hearing() || self.lending()) && matches!(snap.phase, Phase::Connected { .. }) && !snap.peer_can_sound {
             return Some(format!("Update Deskbridge on {name} to share sound."));
         }
+        if hearing {
+            let speakers = self.devices.look(false);
+            if speakers.as_ref().is_some_and(|s| s.muted) {
+                return Some("Sound is muted on this computer. Check it in Windows.".into());
+            }
+            if silent(Line::Hearing) {
+                return Some(format!("Hearing {name}, but nothing is playing there."));
+            }
+            if let (Some(s), false, false) = (speakers, heard, borrowing) {
+                return Some(format!("You hear {name} on {}.", short(&s.name)));
+            }
+        }
         match (borrowing, heard, hearing) {
-            (true, ..) => Some(format!("The microphone of {name} is live on this computer.")),
+            (true, ..) => Some(format!("{name}'s mic is live. Choose {}.", short(&self.devices.spare().unwrap_or_default()))),
             (_, true, true) => Some("Each computer plays the sound of the other.".into()),
             (_, true, _) => Some(format!("{name} is playing this computer's sound.")),
             (.., true) => Some(format!("You hear {name} on this computer.")),
@@ -223,9 +250,7 @@ impl Sound {
         match answer.as_slice() {
             [YES, name @ ..] => {
                 let name = crate::clean_name(&String::from_utf8_lossy(name));
-                // "Microphone (Steam Streaming Microphone)": the part in brackets is enough to find it.
-                let short = name.split_once('(').map_or(name.as_str(), |(_, inside)| inside.trim_end_matches(')'));
-                *self.spare.lock().unwrap() = short.to_string();
+                *self.spare.lock().unwrap() = short(&name).to_string();
             }
             [NO, why, ..] => {
                 self.refused(line, *why);
@@ -285,7 +310,7 @@ impl Sound {
     // ---- Connections in use ----
 
     fn begin(&self, line: Line, link: &Link) -> Arc<Live> {
-        let new = Arc::new(Live { line, sender: link.sender.clone(), over: AtomicBool::new(false) });
+        let new = Arc::new(Live { line, sender: link.sender.clone(), over: AtomicBool::new(false), loud: Mutex::new(Instant::now()) });
         let mut live = self.live.lock().unwrap();
         // Only one of each kind: a new one replaces the old one.
         live.retain(|l| {
@@ -395,6 +420,7 @@ fn send_sound(devices: &dyn Devices, from: From, live: &Live) -> windows::core::
         if live.over.load(SeqCst) {
             return false;
         }
+        live.heard(piece.iter());
         quiet = if piece.iter().all(|v| *v == 0) { quiet + piece.len() } else { 0 };
         // Silence is not sent, so a computer that plays nothing costs nothing.
         if piece.is_empty() || quiet > RATE * 2 / 5 {
@@ -514,7 +540,9 @@ fn play_sound(devices: &dyn Devices, to: To, mut receiver: Receiver, live: &Arc<
             w.silent = 0;
             return Next::Play;
         }
-        if w.fill(out) { Next::Play } else { Next::Rest }
+        let go_on = w.fill(out);
+        live.heard(out.iter());
+        if go_on { Next::Play } else { Next::Rest }
     });
     let why = *why.lock().unwrap();
     result.map(|_| why)

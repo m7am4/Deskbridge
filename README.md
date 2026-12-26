@@ -10,7 +10,7 @@ Share one mouse, keyboard, clipboard, files and sound between two Windows comput
 
 Open the ZIP, then the **App** folder, then **Deskbridge.exe**. Press **Yes** to install it.
 
-**Updating:** do the same with the new ZIP. It closes the old version, replaces it and starts again. Your pairing stays. Deskbridge never checks the internet by itself.
+**Updating:** press **Update** at the bottom of the Deskbridge window, on both computers. It fetches the newest version from this page, closes, and opens again. Your pairing stays. Deskbridge only goes to the internet when you press that button. Versions before 0.8.0 do not have it: open the new ZIP once instead.
 
 **Removing:** Windows Settings, Apps, Installed apps, Deskbridge.
 
@@ -54,7 +54,7 @@ Windows does not let a normal app control administrator windows, the "Do you wan
 
 - **Hear the other computer:** turn this on at the computer where you want to listen. The other computer keeps playing its own sound too; turn its speakers down if you do not want both.
 - **Use this microphone:** turn this on at the computer with the microphone. In the app on the other computer, such as Discord, choose the microphone that Deskbridge names. The switch goes off by itself when you press Pause or restart Deskbridge.
-- The other computer needs a spare microphone for this, because Windows does not let a normal app add one. Steam brings one along (**Steam Streaming Microphone**), and [VB-CABLE](https://vb-audio.com/Cable/) is another. Deskbridge says so when there is none.
+- The other computer needs a spare microphone for this, because Windows does not let a normal app add one. Steam brings one along (**Steam Streaming Microphone**), and [VB-CABLE](https://vb-audio.com/Cable/) is another: install it on the computer where the voice should arrive. Deskbridge says so when there is none.
 - Both start switched off. Sound is encrypted like everything else and never saved.
 - Expect a short delay, about a tenth of a second. It is fine for calls, music and most games, but not for making music.
 
