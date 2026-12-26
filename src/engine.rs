@@ -250,6 +250,16 @@ impl Engine {
         let _ = s.store.save();
     }
 
+    pub fn hushed(&self) -> Option<String> {
+        self.lock().store.hushed.clone()
+    }
+
+    pub fn save_hushed(&self, id: Option<String>) {
+        let mut s = self.lock();
+        s.store.hushed = id;
+        let _ = s.store.save();
+    }
+
     // ---- Extra connections for big things ----
 
     pub fn set_courier(&self, courier: Arc<dyn Courier>) {

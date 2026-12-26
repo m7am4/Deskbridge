@@ -11,7 +11,7 @@ use windows::Win32::System::Com::StructuredStorage::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{HRESULT, Interface, Ref, Result, implement, w};
+use windows::core::{HRESULT, HSTRING, Interface, Ref, Result, implement, w};
 
 pub const RATE: usize = 48_000;
 
@@ -55,6 +55,10 @@ pub trait Devices: Send + Sync {
     fn spare(&self) -> Option<String>;
     // The usual microphone or the speakers.
     fn look(&self, mic: bool) -> Option<Look>;
+    // Which speakers are in use now.
+    fn speakers(&self) -> Option<String>;
+    // Mutes or unmutes them. True when that changed something. Recordings of this computer stay as loud as before.
+    fn mute(&self, speakers: &str, on: bool) -> bool;
 }
 
 pub struct Windows {
@@ -95,6 +99,17 @@ impl Devices for Windows {
     fn look(&self, mic: bool) -> Option<Look> {
         let _com = crate::net::Com::start();
         look(mic).ok()
+    }
+
+    fn speakers(&self) -> Option<String> {
+        let _com = crate::net::Com::start();
+        speakers().ok().map(|d| id_of(&d))
+    }
+
+    fn mute(&self, speakers: &str, on: bool) -> bool {
+        let _com = crate::net::Com::start();
+        // Test copies leave the real speakers alone.
+        !self.mute_speakers && mute(speakers, on).unwrap_or(false)
     }
 }
 
@@ -212,6 +227,17 @@ pub fn short(name: &str) -> &str {
         Some((before, inside)) if inside.starts_with("VB-Audio") => before.trim(),
         Some((_, inside)) => inside.strip_suffix(')').unwrap_or(inside),
         None => name,
+    }
+}
+
+fn mute(id: &str, on: bool) -> Result<bool> {
+    unsafe {
+        let volume: IAudioEndpointVolume = all()?.GetDevice(&HSTRING::from(id))?.Activate(CLSCTX_ALL, None)?;
+        if volume.GetMute()?.as_bool() == on {
+            return Ok(false);
+        }
+        volume.SetMute(on, std::ptr::null())?;
+        Ok(true)
     }
 }
 

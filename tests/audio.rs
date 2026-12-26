@@ -84,3 +84,18 @@ fn the_microphone_opens() {
     println!("{} samples", got.len());
     assert!(got.len() > RATE / 2);
 }
+
+// Mutes the real speakers for a moment. If they were muted already, they stay that way.
+#[test]
+#[ignore]
+fn speakers_can_be_muted_and_come_back() {
+    let id = WINDOWS.speakers().unwrap();
+    let before = WINDOWS.look(false).unwrap().muted;
+    if WINDOWS.mute(&id, true) {
+        assert!(WINDOWS.look(false).unwrap().muted);
+        assert!(!WINDOWS.mute(&id, true));
+        assert!(WINDOWS.mute(&id, false));
+    }
+    assert_eq!(WINDOWS.look(false).unwrap().muted, before);
+    assert!(!WINDOWS.mute("no such speakers", true));
+}

@@ -52,7 +52,7 @@ Windows does not let a normal app control administrator windows, the "Do you wan
 
 ## Sound
 
-- **Hear the other computer:** turn this on at the computer where you want to listen. The other computer keeps playing its own sound too; turn its speakers down if you do not want both.
+- **Hear the other computer:** turn this on at the computer where you want to listen. The other computer is muted meanwhile, so nothing is heard twice, and gets its sound back when you turn this off. Want both? Unmute it by hand. If both computers listen to each other, neither is muted.
 - **Use this microphone:** turn this on at the computer with the microphone. In the app on the other computer, such as Discord, choose the microphone that Deskbridge names. The switch goes off by itself when you press Pause or restart Deskbridge.
 - The other computer needs a spare microphone for this, because Windows does not let a normal app add one. Steam brings one along (**Steam Streaming Microphone**), and [VB-CABLE](https://vb-audio.com/Cable/) is another: install it on the computer where the voice should arrive. Deskbridge says so when there is none.
 - Both start switched off. Sound is encrypted like everything else and never saved.

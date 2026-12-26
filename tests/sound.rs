@@ -18,6 +18,8 @@ struct Room {
     has_spare: AtomicBool,
     broken_player: AtomicBool,
     muted: AtomicBool,
+    speakers: Mutex<String>, // The usual ones.
+    quiet: Mutex<Vec<String>>, // All that are muted.
     played: Mutex<Vec<(To, i16)>>, // Every piece that was more than silence.
     recording: AtomicUsize,
     playing: AtomicUsize,
@@ -73,6 +75,14 @@ impl Devices for Pretend {
     fn look(&self, mic: bool) -> Option<Look> {
         Some(Look { name: if mic { "Microphone (Desk)" } else { "Speakers (Desk)" }.into(), muted: self.0.muted.load(SeqCst) })
     }
+    fn speakers(&self) -> Option<String> { Some(self.0.speakers.lock().unwrap().clone()) }
+    fn mute(&self, speakers: &str, on: bool) -> bool {
+        let mut quiet = self.0.quiet.lock().unwrap();
+        let was = quiet.iter().any(|q| q == speakers);
+        quiet.retain(|q| q != speakers);
+        if on { quiet.push(speakers.into()) }
+        was != on
+    }
 }
 
 struct Pc { dir: PathBuf, engine: Arc<Engine>, sound: Arc<Sound>, room: Arc<Room> }
@@ -81,10 +91,11 @@ impl Pc {
         let dir = std::env::temp_dir().join(format!("deskbridge-sound-{}-{}", std::process::id(), COUNT.fetch_add(1, SeqCst)));
         let options = Options { name: name.into(), bind: LOCAL, ports: vec![0], discovery: false, ..Options::default() };
         let engine = Engine::start(Store::open(&dir).unwrap(), options, true, || {});
-        let room = Arc::new(Room { says: Mutex::new(Some(0)), ..Default::default() });
+        let room = Arc::new(Room { says: Mutex::new(Some(0)), speakers: Mutex::new("built-in".into()), ..Default::default() });
         let sound = Sound::start(&engine, Box::new(Pretend(room.clone())), || {});
         Pc { dir, engine, sound, room }
     }
+    fn quiet(&self) -> Vec<String> { self.room.quiet.lock().unwrap().clone() }
     fn say(&self, v: i16) { *self.room.says.lock().unwrap() = Some(v) }
     fn plays(&self, what: (To, i16)) -> bool { self.room.played.lock().unwrap().last() == Some(&what) }
     fn devices_in_use(&self) -> usize { self.room.recording.load(SeqCst) + self.room.playing.load(SeqCst) }
@@ -115,6 +126,69 @@ fn pair() -> (Pc, Pc) {
     (a, b)
 }
 
+#[test]
+fn sound_is_only_heard_in_one_place() {
+    let (a, b) = pair();
+    let quiet = |p: &Pc, what: &[&str]| until("speakers", || p.quiet() == what);
+    a.sound.set_hearing(true);
+    quiet(&b, &["built-in"]);
+    assert!(a.quiet().is_empty());
+    // Headphones are plugged in on B, and taken out again.
+    *b.room.speakers.lock().unwrap() = "headphones".into();
+    quiet(&b, &["headphones"]);
+    *b.room.speakers.lock().unwrap() = "built-in".into();
+    quiet(&b, &["built-in"]);
+    // Both listen: muting would take away what each of them wants to hear.
+    b.sound.set_hearing(true);
+    quiet(&b, &[]);
+    assert!(a.quiet().is_empty());
+    b.sound.set_hearing(false);
+    quiet(&b, &["built-in"]);
+    // Unmuted by hand: it stays that way.
+    b.room.quiet.lock().unwrap().clear();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(b.quiet().is_empty());
+    a.sound.set_hearing(false);
+    until("ended", || !b.sound.flowing()[2]);
+    // Muted by the user before: it stays muted afterwards.
+    b.room.quiet.lock().unwrap().push("built-in".into());
+    a.sound.set_hearing(true);
+    until("heard", || b.sound.flowing()[2]);
+    a.sound.set_hearing(false);
+    until("ended", || !b.sound.flowing()[2]);
+    assert_eq!(b.quiet(), ["built-in"]);
+}
+
+#[test]
+fn the_speakers_always_come_back() {
+    let (a, b) = pair();
+    let muted = || until("muted", || b.quiet() == ["built-in"]);
+    a.sound.set_hearing(true);
+    muted();
+    a.engine.refresh(); // The connection breaks.
+    until("back after a broken connection", || b.quiet().is_empty());
+    muted();
+    b.sound.set_paused(true);
+    assert!(b.quiet().is_empty());
+    b.sound.set_paused(false);
+    muted();
+    // A crash leaves them muted, but the settings remember it.
+    let after_crash = b.dir.with_extension("crash");
+    std::fs::create_dir_all(&after_crash).unwrap();
+    std::fs::copy(b.dir.join("settings.txt"), after_crash.join("settings.txt")).unwrap();
+    b.sound.stop();
+    assert!(b.quiet().is_empty(), "quitting must not wait for anything");
+    assert!(!std::fs::read_to_string(b.dir.join("settings.txt")).unwrap().contains("hushed"));
+    b.room.quiet.lock().unwrap().push("built-in".into());
+    let options = Options { name: "B again".into(), bind: LOCAL, ports: vec![0], discovery: false, ..Options::default() };
+    let engine = Engine::start(Store::open(&after_crash).unwrap(), options, false, || {});
+    let sound = Sound::start(&engine, Box::new(Pretend(b.room.clone())), || {});
+    assert!(b.quiet().is_empty() && engine.hushed().is_none());
+    sound.stop();
+    engine.stop();
+    let _ = std::fs::remove_dir_all(&after_crash);
+}
+
 // The reasons why somebody hears nothing although everything is connected.
 #[test]
 fn silence_and_mute_are_explained() {
@@ -143,7 +217,7 @@ fn each_computer_can_hear_the_other() {
         here.sound.set_hearing(true);
         until("sound", || here.plays((To::Speakers, 500)));
         assert_eq!(here.sound.status().unwrap(), format!("You hear {} on Desk.", here.engine.peer().unwrap().name));
-        assert!(there.sound.status().unwrap().contains("is playing this computer's sound"));
+        assert!(there.sound.status().unwrap().contains("plays this computer's sound. Muted here."));
         here.sound.set_hearing(false);
         until("devices closed", || here.devices_in_use() + there.devices_in_use() == 0);
         assert_eq!(here.sound.status(), None);

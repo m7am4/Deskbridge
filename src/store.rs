@@ -40,6 +40,8 @@ pub struct Store {
     pub layout_rev: u32,
     pub side: Side,
     pub settings: Settings,
+    // Speakers that Deskbridge muted. Kept on disk, so they come back even after a crash.
+    pub hushed: Option<String>,
 }
 
 pub fn device_id(key: &[u8; 32]) -> DeviceId {
@@ -66,7 +68,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let store = Store { dir: dir.into(), keys: secure::new_keys(), peer: None, firewall_asked: false, layout_rev: 0, side: Side::Right, settings: Settings { share_clipboard: true, tray_tip_shown: false, hear: false } };
+        let store = Store { dir: dir.into(), keys: secure::new_keys(), peer: None, firewall_asked: false, layout_rev: 0, side: Side::Right, settings: Settings { share_clipboard: true, tray_tip_shown: false, hear: false }, hushed: None };
         store.save()?;
         Ok(store)
     }
@@ -78,6 +80,9 @@ impl Store {
             hex(&sealed), hex(&self.keys.public), self.firewall_asked as u8, self.layout_rev, self.side.code(),
             self.settings.share_clipboard as u8, self.settings.tray_tip_shown as u8, self.settings.hear as u8
         );
+        if let Some(id) = &self.hushed {
+            text += &format!("hushed={id}\n");
+        }
         if let Some(p) = &self.peer {
             text += &format!("peer_key={}\npeer_name={}\n", hex(&p.key), clean_name(&p.name));
             if let Some(a) = p.addr {
@@ -107,6 +112,7 @@ fn parse(dir: &Path, text: &str) -> Option<Store> {
         layout_rev: get("layout_rev").and_then(|v| v.parse().ok()).unwrap_or(0),
         side: get("side").and_then(|v| v.parse().ok()).and_then(Side::from_code).unwrap_or(Side::Right),
         settings: Settings { share_clipboard: get("share_clipboard") != Some("0"), tray_tip_shown: get("tray_tip_shown") == Some("1"), hear: get("hear") == Some("1") },
+        hushed: get("hushed").map(String::from),
     })
 }
 

@@ -76,6 +76,8 @@ pub struct Sound {
     problem: Mutex<Option<String>>,
     workers: Mutex<Workers>,
     bell: Condvar,
+    // The speakers that were dealt with for the computer listening now, and whether we muted them.
+    hush: Mutex<Option<(String, bool)>>,
 }
 
 impl Sound {
@@ -93,7 +95,13 @@ impl Sound {
             problem: Mutex::new(None),
             workers: Mutex::new(Workers::default()),
             bell: Condvar::new(),
+            hush: Mutex::new(None),
         });
+        // Left over from a crash or a power cut.
+        if let Some(id) = engine.hushed() {
+            sound.devices.mute(&id, false);
+            engine.save_hushed(None);
+        }
         engine.set_sound(sound.clone());
         sound.work(Line::Hearing);
         sound
@@ -147,7 +155,34 @@ impl Sound {
         self.hear.store(false, SeqCst);
         self.lend.store(false, SeqCst);
         self.end(|_| true);
+        self.settle();
         self.bell.notify_all();
+    }
+
+    // While the other computer plays our sound, our own speakers are muted, or everything would be heard twice.
+    // Not when we play the sound of the other computer too: that would be muted as well.
+    // Whoever turns the sound back on by hand keeps it on.
+    fn settle(&self) {
+        let mut hush = self.hush.lock().unwrap();
+        let [hearing, _, heard, _] = self.flowing();
+        let now = if heard && !hearing && !self.paused.load(SeqCst) { self.devices.speakers() } else { None };
+        if hush.as_ref().map(|h| &h.0) == now.as_ref() {
+            return;
+        }
+        if let Some((id, true)) = hush.take() {
+            self.devices.mute(&id, false);
+            self.engine.save_hushed(None);
+        }
+        if let Some(id) = now {
+            // Written down first, so a crash right after muting is repaired too.
+            let before = self.engine.hushed();
+            self.engine.save_hushed(Some(id.clone()));
+            let ours = self.devices.mute(&id, true);
+            if !ours {
+                self.engine.save_hushed(before);
+            }
+            *hush = Some((id, ours));
+        }
     }
 
     // Whether sound is really flowing: heard here, lent from here, heard there, borrowed here.
@@ -193,6 +228,7 @@ impl Sound {
         match (borrowing, heard, hearing) {
             (true, ..) => Some(format!("{name}'s mic is live. Choose {}.", short(&self.devices.spare().unwrap_or_default()))),
             (_, true, true) => Some("Each computer plays the sound of the other.".into()),
+            (_, true, _) if matches!(*self.hush.lock().unwrap(), Some((_, true))) => Some(format!("{name} plays this computer's sound. Muted here.")),
             (_, true, _) => Some(format!("{name} is playing this computer's sound.")),
             (.., true) => Some(format!("You hear {name} on this computer.")),
             _ => None,
@@ -267,7 +303,7 @@ impl Sound {
         }
         if line == Line::Lending {
             let why = watch(link.receiver, &live);
-            let done = send_sound(&*self.devices, From::Mic, &live);
+            let done = send_sound(&*self.devices, From::Mic, &live, &|| {});
             self.finish(&live);
             match done {
                 Err(_) => self.fail(line, "This microphone could not be opened. Is it off in Windows?".into()),
@@ -321,6 +357,7 @@ impl Sound {
         });
         live.push(new.clone());
         drop(live);
+        self.settle();
         (self.changed)();
         new
     }
@@ -328,6 +365,7 @@ impl Sound {
     fn finish(&self, done: &Arc<Live>) {
         done.end();
         self.live.lock().unwrap().retain(|l| !Arc::ptr_eq(l, done));
+        self.settle();
         (self.changed)();
     }
 
@@ -338,6 +376,7 @@ impl Sound {
             }
             !which(l.line)
         });
+        self.settle();
     }
 }
 
@@ -365,7 +404,7 @@ impl Courier for Sound {
                 if !self.paused.load(SeqCst) {
                     let broken = if line == Line::Heard {
                         watch(link.receiver, &live);
-                        send_sound(&*self.devices, From::Everything, &live).is_err()
+                        send_sound(&*self.devices, From::Everything, &live, &|| self.settle()).is_err()
                     } else {
                         play_sound(&*self.devices, To::Spare, link.receiver, &live).is_err()
                     };
@@ -412,13 +451,19 @@ fn watch(mut receiver: Receiver, live: &Arc<Live>) -> Arc<Mutex<Option<u8>>> {
     why
 }
 
-fn send_sound(devices: &dyn Devices, from: From, live: &Live) -> windows::core::Result<()> {
+// every_second: headphones may be plugged in meanwhile, and they are other speakers.
+fn send_sound(devices: &dyn Devices, from: From, live: &Live, every_second: &dyn Fn()) -> windows::core::Result<()> {
     let mut quiet = 0usize; // How long there has been nothing but silence.
     let mut told = Instant::now();
     let mut packet = Vec::new();
+    let mut looked = Instant::now();
     devices.record(from, &mut |piece| {
         if live.over.load(SeqCst) {
             return false;
+        }
+        if looked.elapsed() > Duration::from_secs(1) {
+            looked = Instant::now();
+            every_second();
         }
         live.heard(piece.iter());
         quiet = if piece.iter().all(|v| *v == 0) { quiet + piece.len() } else { 0 };
